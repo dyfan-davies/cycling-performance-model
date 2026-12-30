@@ -864,33 +864,42 @@ if file_path:
                 if fig_guide:
                     st.pyplot(fig_guide)
 
-                st.subheader("🚴 Stem Sticker")
+                st.subheader("🚴 Stem Stickers")
                 st.caption(
                     "A printable guide to the optimised effort for this course, "
                     "read from bottom (start) to top (finish). "
                     "Distances are in miles; watts are approximate where consecutive "
-                    "segments in the same effort zone are combined. Blocks may not be to scale."
+                    "segments in the same effort zone are combined."
                 )
-                sticker = create_stem_sticker(
-                    gpx_result['name'], course_data['gpx_track_points'],
-                    course_data['gpx_to_opt_segment_map'], macro_profile,
-                    rider_ftp, metrics
-                )
-                if sticker is None:
-                    st.warning("The stem sticker could not be created for this route.")
-                else:
-                    sticker_buffer = io.BytesIO()
-                    try:
-                        sticker.savefig(sticker_buffer, format="png", bbox_inches="tight", dpi=300)
-                    finally:
-                        plt.close(sticker)
-                    sticker_png = sticker_buffer.getvalue()
-                    st.image(sticker_png, width=320)
-                    st.download_button(
-                        "Download stem sticker (PNG)", sticker_png,
-                        file_name="stem_sticker.png", mime="image/png",
-                        on_click="ignore"
-                    )
+                for column, label, scaled in zip(
+                    st.columns(2), ("Standard", "To scale"), (False, True)
+                ):
+                    with column:
+                        st.markdown(f"**{label}**")
+                        if scaled:
+                            st.caption("Block heights show distance. Lines connect labels to the start of each effort.")
+                        else:
+                            st.caption("Prioritises readability; block heights may not be to scale.")
+                        sticker = create_stem_sticker(
+                            gpx_result['name'], course_data['gpx_track_points'],
+                            course_data['gpx_to_opt_segment_map'], macro_profile,
+                            rider_ftp, metrics, to_scale=scaled
+                        )
+                        if sticker is None:
+                            st.warning(f"The {label.lower()} stem sticker could not be created for this route.")
+                            continue
+                        sticker_buffer = io.BytesIO()
+                        try:
+                            sticker.savefig(sticker_buffer, format="png", bbox_inches="tight", dpi=300)
+                        finally:
+                            plt.close(sticker)
+                        sticker_png = sticker_buffer.getvalue()
+                        st.image(sticker_png, width="stretch")
+                        st.download_button(
+                            f"Download {label.lower()} sticker (PNG)", sticker_png,
+                            file_name=f"stem_sticker_{'to_scale' if scaled else 'standard'}.png",
+                            mime="image/png", on_click="ignore"
+                        )
 
                 # Table
                 if metrics:
