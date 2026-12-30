@@ -1,27 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""Streamlit landing page and navigation to the three simulation tools.
+
+Streamlit reruns this file when the user interacts with it. The landing page
+introduces the model; the buttons switch to the corresponding script in pages/.
+"""
 
 import streamlit as st
 import analytics
 
 # Inject Google Analytics (Optional)
 # This allows tracking of visitor numbers and page views if a GA tag is configured.
-def inject_ga():
-    # Replace G-XXXXXXXXXX with your actual Tracking ID
-    GA_ID = "G-XXXXXXXXXX"
-    
-    # Note: Streamlit runs components in an iframe, so this isn't perfect, 
-    # but it works without crashing the server.
-    ga_code = f"""
-    <script async src="https://www.googletagmanager.com/gtag/js?id={GA_ID}"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){{dataLayer.push(arguments);}}
-      gtag('js', new Date());
-      gtag('config', '{GA_ID}');
-    </script>
-    """
-    st.components.v1.html(ga_code, height=0, width=0)
+analytics.inject_ga()
 
 # --- PAGE CONFIGURATION ---
 # Sets the browser tab title, favicon (cyclist emoji), and layout mode.

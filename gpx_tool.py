@@ -9,6 +9,13 @@ This module handles all terrain data processing.
 3. Enrichment: Calculates gradients, bearings, and distances.
 4. Segmentation: Breaks the course into logical chunks (Climb, Flat, Descent) 
    for the 'Macro' optimizer.
+
+The parser returns a dictionary whose ``trackPoints`` list is shared with the
+physics engine. Each point stores cumulative distance in metres, elevation in
+metres, and a gradient and bearing for the interval starting at that point.
+Surface enrichment adds the local rolling-resistance coefficient (``crr``).
+Macro segmentation adds a separate point-to-segment map; it does not replace
+the detailed track used by the physics engine.
 """
 
 ### --- Project Module Imports --- ###
@@ -163,6 +170,11 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
     3. Downsample: If file is huge (>3500 pts), thin it out to speed up optimization.
     4. Calculate Distances (Haversine formula).
     5. Smooth Elevations.
+
+    ``file_input`` may be a path string or an uploaded file-like object. The
+    result contains the course name, enriched track points, distance in km,
+    plotting arrays and downsampling metadata. Every point must have elevation;
+    very short tracks use raw elevations when there are too few points to smooth.
     """
     try:
         # 1. INPUT TYPE CHECK
@@ -225,10 +237,19 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
         lon = float(trkpt.get('lon'))
         
         # Elevation is a child tag <ele>, not an attribute.
-        # Some devices omit elevation; we default to 0.0 to prevent crashes.
+        # A missing elevation must not silently introduce an artificial climb.
         ele_elem = trkpt.find('ele')
-        ele = float(ele_elem.text) if ele_elem is not None else 0.0
+        if ele_elem is None or ele_elem.text is None:
+            raise ValueError("GPX track points must include elevation data.")
+        ele = float(ele_elem.text)
+        if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(ele)):
+            raise ValueError("GPX coordinates and elevations must be finite.")
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("GPX coordinates are outside valid latitude or longitude ranges.")
         track_points_raw.append({'lat': lat, 'lon': lon, 'ele': ele})
+
+    if len(track_points_raw) < 2:
+        raise ValueError("GPX file must contain at least two track points.")
         
     # --- DOWNSAMPLING LOGIC ---
     # Optimizing algorithms are slow (require several iterations, increase in data creates exponential increase in time
@@ -240,15 +261,10 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
     total_raw = len(track_points_raw)
     
     if auto_downsample and total_raw > MAX_POINTS:
-        step = total_raw // MAX_POINTS # Calculate step to keep roughly MAX_POINTS
-        step = max(1, step)  # Ensure step is at least 1 to avoid division by zero errors
-        
-        print(f"⚠️ Large file detected ({total_raw} pts). Downsampling by factor of {step}.")
- 
-        # --- THE SLICING MAGIC ---
-        # "Take the list 'track_points_raw' from start to finish, but only keep every Nth item (defined by 'step')."
-        # A sample downsized from 10,000 to 3,500 would take every third point
-        track_points_raw = track_points_raw[::step]
+        indices = [round(i * (total_raw - 1) / (MAX_POINTS - 1)) for i in range(MAX_POINTS)]
+        track_points_raw = [track_points_raw[i] for i in indices]
+        was_downsampled = True
+        print(f"⚠️ Large file detected ({total_raw} pts). Downsampled to {len(track_points_raw)} points.")
     elif total_raw > MAX_POINTS and not auto_downsample:
         print(f"ℹ️ High Precision Mode: Keeping all {total_raw} points (Performance may suffer).")
    
@@ -263,7 +279,7 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
             
             # Convert degrees to radians (math functions require radians)
             phi1, phi2 = math.radians(prev_lat), math.radians(point['lat'])
-            delta_phi = math.radians(lat - prev_lat)
+            delta_phi = math.radians(point['lat'] - prev_lat)
             delta_lambda = math.radians(point['lon'] - prev_lon)
             # Haversine Formula - caluclates distance between two points on a sphere
             a = math.sin(delta_phi / 2)**2 + math.cos(phi1) * math.cos(phi2) * math.sin(delta_lambda / 2)**2
@@ -278,6 +294,8 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
     
     total_distance_km = temp_cumulative_distance_m / 1000
     num_points = len(track_points_raw)
+    if total_distance_km <= 0:
+        raise ValueError("GPX route must have a positive distance.")
     
     # --- DYNAMIC WINDOW SIZING ---
     # Adjust smoothing window based on point density.
@@ -287,13 +305,15 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
     # This logic calculates density to pick the right window size automatically.
     smoothing_window_to_use = 0
     if force_smoothing_window and force_smoothing_window > GPX_SMOOTHING_ORDER:
+        if force_smoothing_window % 2 == 0 or force_smoothing_window > num_points:
+            raise ValueError("Smoothing window must be odd and no larger than the number of track points.")
         smoothing_window_to_use = force_smoothing_window
         print(f"  > Manual override active. Using forced smoothing window of {smoothing_window_to_use}.")
     else:
         # Default minimum window
-        dynamic_window = GPX_SMOOTHING_ORDER + 2 
+        dynamic_window = GPX_SMOOTHING_ORDER + 2
+        points_per_km = num_points / total_distance_km
         if total_distance_km > 0.1:
-            points_per_km = num_points / total_distance_km
             
             # We want to smooth over approx 'SMOOTHING_DISTANCE_TARGET_M' (e.g. 300m).
             # Math: (Points per km / 1000) * 300
@@ -310,11 +330,16 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
             if dynamic_window % 2 == 0:
                 dynamic_window = dynamic_window -1 if dynamic_window > GPX_SMOOTHING_ORDER + 2 else dynamic_window + 1
         smoothing_window_to_use = dynamic_window
-        print(f"  > GPX data density: {points_per_km:.1f} points/km. Using dynamic smoothing window of {smoothing_window_to_use}.")
+        print(f"  > GPX data density: {points_per_km:.1f} points/km.")
 
     # --- APPLY SMOOTHING ---
     # Runs the Savitzky-Golay filter to fix jagged elevation data.
-    track_points_smoothed_ele = smooth_elevation_data(track_points_raw, smoothing_window_to_use, GPX_SMOOTHING_ORDER)
+    if num_points >= smoothing_window_to_use:
+        track_points_smoothed_ele = smooth_elevation_data(track_points_raw, smoothing_window_to_use, GPX_SMOOTHING_ORDER)
+    else:
+        smoothing_window_to_use = 0
+        track_points_smoothed_ele = track_points_raw
+        print("  > Too few points for elevation smoothing; using raw elevations.")
     
     # --- FINAL ENRICHMENT LOOP ---
     # Now that we have clean elevation, we rebuild the list one last time to 
@@ -344,19 +369,6 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
             segment_distance_m = R * c
             cumulative_distance_m += segment_distance_m
             
-            # Calculate Gradient: (Rise / Run) * 100
-            elevation_change_m = ele - prev_ele
-            if segment_distance_m > 1e-3: # Avoid divide by zero
-                segment_gradient_percent = (elevation_change_m / segment_distance_m) * 100
-           
-            # --- GRADIENT CLIPPING ---
-            # If GPS error says we just rode up a vertical wall (e.g. 50% grade), 
-            # cap it at a realistic maximum (25%) so the physics engine doesn't break.
-            if segment_gradient_percent > GRADIENT_CLIP_THRESHOLD:
-                segment_gradient_percent = GRADIENT_CLIP_THRESHOLD
-            elif segment_gradient_percent < -GRADIENT_CLIP_THRESHOLD:
-                segment_gradient_percent = -GRADIENT_CLIP_THRESHOLD
-            
             # Calculate Bearing (Direction)
             bearing_deg = calculate_bearing(prev_lat, prev_lon, lat, lon)
 
@@ -369,6 +381,18 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
             'segmentGradientPercent': segment_gradient_percent
         })
         prev_lat, prev_lon, prev_ele = lat, lon, ele
+
+    # Properties at point i describe the interval from point i to i+1.
+    for i in range(len(track_points_final) - 1):
+        point = track_points_final[i]
+        next_point = track_points_final[i + 1]
+        distance = next_point['cumulativeDistanceM'] - point['cumulativeDistanceM']
+        rise = next_point['smoothedElevation'] - point['smoothedElevation']
+        gradient = 100.0 * rise / distance if distance > 1e-3 else 0.0
+        point['segmentGradientPercent'] = max(-GRADIENT_CLIP_THRESHOLD, min(GRADIENT_CLIP_THRESHOLD, gradient))
+        point['bearingDeg'] = calculate_bearing(point['lat'], point['lon'], next_point['lat'], next_point['lon'])
+    track_points_final[-1]['segmentGradientPercent'] = track_points_final[-2]['segmentGradientPercent']
+    track_points_final[-1]['bearingDeg'] = track_points_final[-2]['bearingDeg']
 
     # Edge Case: The first point has no "previous point" to compare to.
     # We copy the bearing from the second point so the rider doesn't start facing North (0.0) by default.
@@ -387,7 +411,7 @@ def parse_gpx_file(file_input, force_smoothing_window: Optional[int] = None, aut
     plot_data = {
         'distances_km': [p['cumulativeDistanceM'] / 1000 for p in track_points_final],
         'raw_elevations_m': raw_elevations_for_plot,
-        'smoothed_elevations_m': [p['ele'] for p in track_points_final],
+        'smoothed_elevations_m': [p['smoothedElevation'] for p in track_points_final],
         'smoothing_window': smoothing_window_to_use
     }
 
@@ -464,14 +488,17 @@ def enrich_track_with_surface_profile(gpx_track_points: List[Dict], surface_prof
         p['crr'] = current_crr
  
 def calculate_total_ascent(track_points: List[Dict]) -> float:
-    """Sums all positive elevation changes."""
+    """Sum positive elevation changes using the smoothed profile when available."""
     total_ascent = 0.0
     
     # Iterate through the list starting at index 1 (so we can look back at i-1)
     for i in range(1, len(track_points)):
         
         # Calculate difference: Current Height - Previous Height
-        elevation_change = track_points[i]['ele'] - track_points[i-1]['ele']
+        elevation_change = (
+            track_points[i].get('smoothedElevation', track_points[i]['ele'])
+            - track_points[i-1].get('smoothedElevation', track_points[i-1]['ele'])
+        )
         
         # Only care if we went UP.
         # If elevation_change is negative (we went downhill), ignore it.
@@ -492,6 +519,13 @@ def get_macro_segment_data(
     rider_params: Optional[Dict] = None, 
     manual_boundaries_km: Optional[List[float]] = None 
 ) -> Tuple[List[int], List[float], int]:
+    """Map each GPX point to an optimisation segment.
+
+    Manual boundaries are in kilometres; otherwise smoothed gradients classify
+    sections as climbs, flats or descents before short sections are merged.
+    Returns the point-to-segment map, distance-weighted gradients in percent,
+    and the segment count. The simulator still uses the original GPX points.
+    """
     
     if not gpx_track_points:
         return [], [], 0
@@ -510,7 +544,8 @@ def get_macro_segment_data(
     if manual_boundaries_km and len(manual_boundaries_km) > 0:
         print(f"  > Using MANUAL segmentation boundaries: {manual_boundaries_km}")
         
-        boundaries_m = sorted([b * 1000.0 for b in manual_boundaries_km]) # convert to meters
+        boundaries_m = sorted({b * 1000.0 for b in manual_boundaries_km
+                               if 0 < b * 1000.0 < total_course_distance_m})
         
         current_boundary_idx = 0
         current_segment_start_idx = 0
@@ -522,11 +557,13 @@ def get_macro_segment_data(
             # Check if we just crossed a manual split point
             if current_boundary_idx < len(boundaries_m) and dist >= boundaries_m[current_boundary_idx]:
                 # Slice the list from Start -> Here
-                macro_segments.append(gpx_track_points[current_segment_start_idx:i])
+                if i > current_segment_start_idx:
+                    macro_segments.append(gpx_track_points[current_segment_start_idx:i])
                 
                 # Reset start pointer for the next segment
                 current_segment_start_idx = i
-                current_boundary_idx += 1
+                while current_boundary_idx < len(boundaries_m) and dist >= boundaries_m[current_boundary_idx]:
+                    current_boundary_idx += 1
         
         # Add whatever is left after the final split
         macro_segments.append(gpx_track_points[current_segment_start_idx:])
@@ -582,7 +619,8 @@ def get_macro_segment_data(
                 current_len_m = 0.0
                 
             current_points.append(p)
-            current_len_m += p['segmentDistanceM']
+            if i + 1 < num_points:
+                current_len_m += gpx_track_points[i + 1]['cumulativeDistanceM'] - p['cumulativeDistanceM']
             
         # Final segment in the buffer
         temp_segments.append({'state': current_state, 'points': current_points, 'length_m': current_len_m})
@@ -632,6 +670,8 @@ def get_macro_segment_data(
         # INNER LOOP: Go through every tiny GPS point inside this segment
         for i, p in enumerate(segment):
             
+            d = (gpx_track_points[point_idx + 1]['cumulativeDistanceM'] - p['cumulativeDistanceM']
+                 if point_idx + 1 < num_points else 0.0)
             # Safety Check: Ensure we don't write past the end of the map array
             if point_idx < num_points:
                 # THE MAPPING MAGIC:
@@ -646,8 +686,6 @@ def get_macro_segment_data(
             # We can't just average the percentages directly (e.g. (5% + 10%) / 2) 
             # because GPS points are not evenly spaced.
             # A 100m section at 5% matters more than a 1m section at 10%.
-            d = p['segmentDistanceM']
-            
             # Accumulate "Grade-Meters" (Gradient * Distance)
             grad_sum += p['segmentGradientPercent'] * d
             dist_sum += d
@@ -682,6 +720,10 @@ def calculate_macro_segment_metrics(
     # We create a list of empty lists. If there are 5 segments, we make 5 buckets.
     # grouped_log_entries = [[], [], [], [], []]
     grouped_log_entries = [[] for _ in range(num_optimization_segments)] # 
+    segment_times = [0.0] * num_optimization_segments
+    segment_distances = [0.0] * num_optimization_segments
+    previous_time = 0.0
+    previous_distance = 0.0
     
     # 2. SORT DATA INTO BUCKETS
     # We iterate through every single second of the race log.
@@ -690,6 +732,10 @@ def calculate_macro_segment_metrics(
         macro_idx = entry.get('macro_segment_index')
         if macro_idx is not None and 0 <= macro_idx < num_optimization_segments:
             grouped_log_entries[macro_idx].append(entry)
+            segment_times[macro_idx] += entry['time'] - previous_time
+            segment_distances[macro_idx] += entry['distance'] - previous_distance
+        previous_time = entry['time']
+        previous_distance = entry['distance']
 
     segment_start_dist_km = 0.0
     
@@ -725,18 +771,8 @@ def calculate_macro_segment_metrics(
         
         # --- TIME & DISTANCE MATH ---
         if segment_entries:
-            # Look at the clock when we entered the segment (First Entry)
-            first_entry_time = segment_entries[0]['time']
-            # Look at the clock when we left the segment (Last Entry)
-            last_entry_time = segment_entries[-1]['time']
-            
-            # Same for distance markers
-            first_entry_distance_km = segment_entries[0]['distance']
-            last_entry_distance_km = segment_entries[-1]['distance']
-            
-            # Delta = End - Start
-            time_taken_s = last_entry_time - first_entry_time
-            actual_segment_distance_km = last_entry_distance_km - first_entry_distance_km
+            time_taken_s = segment_times[i]
+            actual_segment_distance_km = segment_distances[i]
 
             # Speed = Distance / Time
             if time_taken_s > 0:

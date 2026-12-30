@@ -8,6 +8,11 @@ It contains the rules of the road:
 1. Physical Constants: Gravity, Air Density, etc.
 2. Force Equations: Drag, Friction, Gravity.
 3. The Simulator: A loop that calculates the rider's speed second-by-second.
+
+Distances used by the solver are metres, speed is m/s internally, power is
+watts and W' is joules. The output log uses kilometres for distance and km/h
+for speed. The GPX tool prepares terrain and per-point rolling resistance;
+the optimiser supplies either point-by-point or macro-segment power targets.
 """
 
 ### --- Project Module Imports --- ###
@@ -253,6 +258,11 @@ def calculate_physics_based_corner_speeds(gpx_track_points, friction_coefficient
     2. If the bearing changes significantly (>45 degrees), it's a corner.
     3. Calculate the turn radius.
     4. Limit max speed based on friction (tire grip) and physics (centripetal force).
+
+    The subsequent simulation only applies corner checks on descents of at
+    least 1% when speed is at least 11.1 m/s. Uphill detected corners receive a
+    separate speed multiplier here. These are existing model assumptions, not
+    guarantees that every unsafe corner is detected or limited.
     """
     corner_speed_limits = []
     num_points = len(gpx_track_points)
@@ -423,6 +433,18 @@ def simulate_course(
     2. W' Balance: Tracks the rider's anaerobic battery. 
        - If W' hits 0 (Bonk), it rewinds time and forces the rider to go slower.
     3. Integration: Speed += Acceleration * Time.
+
+    ``gpx_track_points`` must already contain terrain data and should be
+    enriched with Crr via gpx_tool.enrich_track_with_surface_profile. Wind
+    direction is where the wind comes from, measured clockwise from north.
+    If a segment map is supplied and the profile has one value per segment,
+    the simulator uses macro mode; otherwise it indexes power by GPX point.
+
+    W' depletion can reduce values in ``power_profile_watts`` in place. Pass a
+    copy if the original targets must be retained. Returns finish time in
+    seconds (infinity for an incomplete ride), actual average power, the
+    per-step log and minimum W' balance. Log entries record time, distance,
+    speed, elevation, gradient, delivered power, segment index and W'.
     """
     
     # 1. Setup Mass & Wind
@@ -488,6 +510,10 @@ def simulate_course(
     checkpoint_time = 0.0
     checkpoint_w_prime = rider_w_prime
     checkpoint_ele = starting_elevation_m
+    checkpoint_velocity = current_velocity_mps
+    checkpoint_energy = total_energy_joules
+    checkpoint_min_w_prime = min_w_prime_balance
+    checkpoint_next_report_distance = next_report_distance_m
     checkpoint_log_index = 0
     last_strategy_idx = -1
     
@@ -525,6 +551,10 @@ def simulate_course(
             checkpoint_time = current_time_seconds
             checkpoint_w_prime = current_w_prime_balance
             checkpoint_ele = cumulative_elevation_m
+            checkpoint_velocity = current_velocity_mps
+            checkpoint_energy = total_energy_joules
+            checkpoint_min_w_prime = min_w_prime_balance
+            checkpoint_next_report_distance = next_report_distance_m
             checkpoint_log_index = len(simulation_log)
             last_strategy_idx = current_strategy_idx
 
@@ -729,6 +759,10 @@ def simulate_course(
             current_time_seconds = checkpoint_time
             current_w_prime_balance = checkpoint_w_prime
             cumulative_elevation_m = checkpoint_ele
+            current_velocity_mps = checkpoint_velocity
+            total_energy_joules = checkpoint_energy
+            min_w_prime_balance = checkpoint_min_w_prime
+            next_report_distance_m = checkpoint_next_report_distance
             
             # 4. Delete Log History since Checkpoint
             simulation_log = simulation_log[:checkpoint_log_index]
@@ -769,7 +803,10 @@ def simulate_course(
             'elevation': cumulative_elevation_m,
             'gradient': gradient_percent,
             'power': simulated_power_watts, 
-            'macro_segment_index': current_strategy_idx if using_macro_strategy else -1,
+            'macro_segment_index': (
+                gpx_to_opt_segment_map[current_gpx_segment_index]
+                if gpx_to_opt_segment_map is not None else -1
+            ),
             'w_prime': current_w_prime_balance 
         })
         

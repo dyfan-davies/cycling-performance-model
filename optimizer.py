@@ -6,6 +6,11 @@ OPTIMIZER MODULE
 This module determines the optimal pacing strategy.
 It generates candidate power profiles (e.g., "Ride 300W on the climb, 100W on descent"),
 tests them in the Physics Engine, and uses algorithms to find the fastest one.
+
+The GA represents a strategy as one power target per macro segment. The GPX
+map associates those targets with individual track points, while the physics
+engine still simulates the detailed course. The greedy alternative swaps effort
+between segments. These are heuristic searches, not proofs of a global optimum.
 """
 
 ### --- Project Module Imports --- ###
@@ -13,22 +18,16 @@ import physics_engine
 import gpx_tool
 import random
 import time
+import bisect
 from typing import Tuple, List, Dict
 
 ### --- 1. OPTIMIZER CONFIGURATION,  PARAMETERS  & CONSTANTS--- ###
 
-# --- Terrain Logic ---
-"""# These define how the "Heuristic" (Rule-Based) initialization works.
-# e.g., "If gradient is > 2.5%, treat it as a steep climb."
-SEGMENT_UPHILL_THRESHOLD_PERCENT = 2.5 
-SEGMENT_DOWNHILL_THRESHOLD_PERCENT = -1.0 
-MIN_SEGMENT_DISTANCE_M = 2000.0"""
-
 # --- Genetic Algorithm (GA) Settings ---
 # These values are run in the Web App
 # Offline version pulls values from the json file
-GA_POPULATION_SIZE = 10 # How many "riders" we simulate per generation. 
-GA_NUM_GENERATIONS = 10 # How many times we evolve the population. 
+GA_POPULATION_SIZE = 1 # How many "riders" we simulate per generation. 
+GA_NUM_GENERATIONS = 2 # How many times we evolve the population. 
 GA_MUTATION_RATE = 0.3 # 30% chance a rider's strategy gets randomly tweaked.
 GA_CROSSOVER_RATE = 0.8 # 80% chance two successful riders "breed" to mix strategies.
 GA_ELITISM_COUNT = 2 # The top 2 riders survive unchanged to the next generation (prevents regression).
@@ -42,40 +41,40 @@ GREEDY_NO_IMPROVEMENT_THRESHOLD = 500 # Stop if we haven't found a better time i
 
 # --- Constraints (The Rules) ---
 # We force the optimizer to be realistic. You can't ride at 500% FTP for an hour.
-MAX_POWER_FACTOR = 1.5             # Max allowed power = 120% FTP (for long segments).
-MIN_POWER_FACTOR_DOWNHILL = 0.1    # Minimum 10% FTP on descents (don't pedal backwards).
-MIN_POWER_FACTOR_NON_DOWNHILL = 0.4 # Minimum 40% FTP on flats (don't stop pedaling).
-MAX_POWER_FACTOR_DOWNHILL = 0.7    # Cap downhill effort (aero drag makes high watts wasteful).
+MAX_POWER_FACTOR = 1.3             # Max allowed power = 130% FTP.
+MIN_POWER_FACTOR_DOWNHILL = 0.005   # Minimum 0.5% FTP on descents.
+MIN_POWER_FACTOR_NON_DOWNHILL = 0.5 # Minimum 50% FTP on flats and climbs.
+MAX_POWER_FACTOR_DOWNHILL = 0.6    # Cap downhill effort (aero drag makes high watts wasteful).
 
 # --- Heuristic Thresholds (The "Smart Guess" Rules) --- 
 # Defines what counts as a "climb" or "descent" for the initial strategies.
-DOWNHILL_GRADIENT_THRESHOLD_FOR_MIN_POWER = -1.5 # Safety: Below -1.5%, enforce min power (prevent pedaling while tucking).
+DOWNHILL_GRADIENT_THRESHOLD_FOR_MIN_POWER = -3.0 # Below -3%, apply downhill limits.
 UPHILL_GRADIENT_THRESHOLD_RULE_BASED = 1.5 # Random Init: > 1.5% counts as a climb.
-DOWNHILL_GRADIENT_THRESHOLD_RULE_BASED = -1.5 # Random Init: < -1.5% counts as a descent.
-FLAT_POWER_FACTOR_RULE_BASED = 0.95 # Random Init: Target 95% FTP on flats.
-UPHILL_GRADIENT_THRESHOLD = 1.0 # Strategy Init: > 1.0% triggers specific "Climbing" power targets.
+DOWNHILL_GRADIENT_THRESHOLD_RULE_BASED = -3.0 # Random Init: < -3% counts as a descent.
+FLAT_POWER_FACTOR_RULE_BASED = 0.88 # Initial flat-road target: 88% of the target power.
+UPHILL_GRADIENT_THRESHOLD = 1.5 # Strategy Init: > 1.5% triggers climbing targets.
 DOWNHILL_GRADIENT_THRESHOLD = DOWNHILL_GRADIENT_THRESHOLD_FOR_MIN_POWER # Strategy Init: Matches the safety threshold.
 
 # --- Heuristic Initialization Factors ---
 # Used to create the initial "smart guess" populations.
-POWER_FACTOR_UPHILL_AGG = 1.2    # Aggressive: 120% FTP on climbs.
-POWER_FACTOR_FLAT_AGG = 1.0      # Aggressive: 100% FTP on flats.
-POWER_FACTOR_DOWNHILL_AGG = 0.1  # Aggressive: Rest on descents.
+POWER_FACTOR_UPHILL_AGG = 1.12    # Aggressive: 112% of target on climbs.
+POWER_FACTOR_FLAT_AGG = 0.92
+POWER_FACTOR_DOWNHILL_AGG = 0.005  # Aggressive: Rest on descents.
 
 POWER_FACTOR_UPHILL_MOD = 1.05   # Moderate: 105% FTP on climbs.
-POWER_FACTOR_FLAT_MOD = 0.95     # Moderate: 95% FTP on flats.
-POWER_FACTOR_DOWNHILL_MOD = 0.7  # Moderate: Keep working on descents.
+POWER_FACTOR_FLAT_MOD = 0.88
+POWER_FACTOR_DOWNHILL_MOD = 0.3  # Moderate: Keep working on descents.
 
 # --- Random Initialization Ranges ---
 # When creating random strategies, we pick a value within these ranges.
-RANDOM_UPHILL_POWER_FACTOR_MIN = 1.05 # Random Init: Climb between 105%...
-RANDOM_UPHILL_POWER_FACTOR_MAX = 1.2 # ...and 120% FTP.
+RANDOM_UPHILL_POWER_FACTOR_MIN = 0.98
+RANDOM_UPHILL_POWER_FACTOR_MAX = 1.15
 
-RANDOM_FLAT_POWER_FACTOR_MIN = 0.85 # Random Init: Flat between 85%...
-RANDOM_FLAT_POWER_FACTOR_MAX = 1.05 # ...and 105% FTP.
+RANDOM_FLAT_POWER_FACTOR_MIN = 0.75
+RANDOM_FLAT_POWER_FACTOR_MAX = 0.95
 
-RANDOM_DOWNHILL_POWER_FACTOR_MIN = 0.10 # Random Init: Descent between 10%...
-RANDOM_DOWNHILL_POWER_FACTOR_MAX = 0.50 # ...and 50% FTP.
+RANDOM_DOWNHILL_POWER_FACTOR_MIN = 0.005
+RANDOM_DOWNHILL_POWER_FACTOR_MAX = 0.40
 
 # Values are % of FTP
 ZONE_THRESHOLDS = {
@@ -146,7 +145,9 @@ def create_full_power_profile_from_macro(optimized_macro_power_profile: List[flo
         full_power_profile.append(power)
     return full_power_profile
 
-def get_segment_times_from_log(simulation_log: List[Dict], num_segments: int) -> List[float]:
+
+def get_segment_times_from_log(simulation_log: List[Dict], num_segments: int, gpx_to_opt_segment_map: List[int] = None,
+                                 gpx_track_points: List[Dict] = None) -> List[float]:
     """
     Parses the simulation results to find out exactly how many seconds 
     were spent in each segment (e.g., Segment 1 took 300s, Segment 2 took 120s).
@@ -158,31 +159,23 @@ def get_segment_times_from_log(simulation_log: List[Dict], num_segments: int) ->
     if not simulation_log:
         return segment_times
     
-    # 1. CREATE BUCKETS
-    # Make an empty list for each segment index.
-    grouped_log_entries = [[] for _ in range(num_segments)]
-    
-    # 2. SORT DATA (The "Sorting Hat")
-    # Go through every second of the race log.
-    # If the log says "I am in Segment 3", drop that entry into Bucket #3.
+    cum_distances_m = None
+    if gpx_to_opt_segment_map is not None and gpx_track_points is not None:
+        cum_distances_m = [p['cumulativeDistanceM'] for p in gpx_track_points]
+
+    previous_time = 0.0
+    previous_distance_m = 0.0
     for entry in simulation_log:
         macro_idx = entry.get('macro_segment_index')
+        if macro_idx is None or macro_idx < 0:
+            if cum_distances_m is not None:
+                point_idx = bisect.bisect_right(cum_distances_m, previous_distance_m) - 1
+                point_idx = max(0, min(point_idx, len(gpx_to_opt_segment_map) - 1))
+                macro_idx = gpx_to_opt_segment_map[point_idx]
         if macro_idx is not None and 0 <= macro_idx < num_segments:
-            grouped_log_entries[macro_idx].append(entry)
-    
-    # 3. CALCULATE DURATION
-    for i in range(num_segments):
-        segment_entries = grouped_log_entries[i]
-        
-        # If the rider actually entered this segment...
-        if segment_entries:
-            # Timestamp of the first entry in the bucket
-            start_time = segment_entries[0]['time']
-            # Timestamp of the last entry in the bucket
-            end_time = segment_entries[-1]['time']
-            
-            # Duration = Finish - Start
-            segment_times[i] = end_time - start_time
+            segment_times[macro_idx] += entry['time'] - previous_time
+        previous_time = entry['time']
+        previous_distance_m = entry.get('distance', 0.0) * 1000.0
             
     return segment_times
 
@@ -197,12 +190,13 @@ def normalize_power_profile_time_weighted(
     segment_times: List[float],
     max_power_overall: float,
     segment_gradients_avg: List[float],
-    rider_ftp_watts: float
+    rider_ftp_watts: float,
+    available_w_prime_j: float = 25000.0
 ) -> List[float]:
     
     """
-    Adjusts a raw power profile so that the time-weighted average equals exactly the Target Power.
-    This ensures all strategies are 'Fair' (same total energy expenditure).
+    Adjust a profile toward the target average power using estimated segment times.
+    Power limits, changed segment times and coasting can prevent an exact match.
     """
     
     # 1. SAFETY CHECKS (Input Validation)
@@ -228,10 +222,8 @@ def normalize_power_profile_time_weighted(
     min_powers = []
     max_powers = []
     
-    # Heuristic W' (Anaerobic Capacity) for the optimizer constraints.
-    # We use a generous 25,000J here to allow aggressive strategies, 
-    # but the physics engine (with the real W') will have the final say.
-    SAFE_W_PRIME_J = 25000.0 # "Soft" Anaerobic tank for planning (Engine has "Hard" tank)
+    # Use a conservative share of the rider's W' for planning.
+    SAFE_W_PRIME_J = max(1000.0, available_w_prime_j * 0.85)
     
     for i, g in enumerate(segment_gradients_avg):
         duration_s = max(1.0, segment_times[i])
@@ -267,7 +259,7 @@ def normalize_power_profile_time_weighted(
         target_energy = target_avg_power * total_time
         energy_error = target_energy - current_energy
         
-        # If we are close enough (<0.5 Joules error), stop.
+        # Stop when the estimated average power is within 0.5 W.
         if abs(energy_error / total_time) < 0.5: 
             break
         
@@ -293,6 +285,8 @@ def normalize_power_profile_time_weighted(
                 
                 # Add as much as possible
                 energy_to_add = min(remaining_energy_needed, energy_capacity)
+                if segment_times[idx] <= 0:
+                    continue
                 power_boost = energy_to_add / segment_times[idx]
                 
                 profile[idx] += power_boost
@@ -316,6 +310,8 @@ def normalize_power_profile_time_weighted(
                 energy_capacity = room_to_cut_watts * segment_times[idx]
                 
                 energy_to_remove = min(energy_to_remove_total, energy_capacity)
+                if segment_times[idx] <= 0:
+                    continue
                 power_cut = energy_to_remove / segment_times[idx]
                 
                 profile[idx] -= power_cut
@@ -342,34 +338,36 @@ def initialize_population(num_segments: int, rider_ftp_watts: float, population_
     population.append([rider_ftp_watts] * num_segments)
     
     # 2. The "Aggressive Climber": Hard on hills, easy on descents
-    aggressive_profile = []
-    
-    # Setting initial power output values for the optimisation based on gradient
-    for avg_gradient in macro_segment_gradients:
-        if avg_gradient > UPHILL_GRADIENT_THRESHOLD:
-            power = rider_ftp_watts * POWER_FACTOR_UPHILL_AGG
-        elif avg_gradient < DOWNHILL_GRADIENT_THRESHOLD:
-            power = rider_ftp_watts * POWER_FACTOR_DOWNHILL_AGG
-        else:
-            power = rider_ftp_watts * FLAT_POWER_FACTOR_RULE_BASED 
+    if population_size > 1:
+        aggressive_profile = []
         
-        aggressive_profile.append(power)
-    population.append(aggressive_profile)
+        # Setting initial power output values for the optimisation based on gradient
+        for avg_gradient in macro_segment_gradients:
+            if avg_gradient > UPHILL_GRADIENT_THRESHOLD:
+                power = rider_ftp_watts * POWER_FACTOR_UPHILL_AGG
+            elif avg_gradient < DOWNHILL_GRADIENT_THRESHOLD:
+                power = rider_ftp_watts * POWER_FACTOR_DOWNHILL_AGG
+            else:
+                power = rider_ftp_watts * FLAT_POWER_FACTOR_RULE_BASED 
+            
+            aggressive_profile.append(power)
+        population.append(aggressive_profile)
     
     # 3. The "Moderate Pacer": Same as above but less extreme
-    moderate_profile = []
-    
-    # Setting initial power output values for the optimisation based on gradient
-    for avg_gradient in macro_segment_gradients:
-        if avg_gradient > UPHILL_GRADIENT_THRESHOLD:
-            power = rider_ftp_watts * POWER_FACTOR_UPHILL_MOD
-        elif avg_gradient < DOWNHILL_GRADIENT_THRESHOLD:
-            power = rider_ftp_watts * POWER_FACTOR_DOWNHILL_MOD
-        else:
-            power = rider_ftp_watts * FLAT_POWER_FACTOR_RULE_BASED 
+    if population_size > 2:
+        moderate_profile = []
         
-        moderate_profile.append(power)
-    population.append(moderate_profile)
+        # Setting initial power output values for the optimisation based on gradient
+        for avg_gradient in macro_segment_gradients:
+            if avg_gradient > UPHILL_GRADIENT_THRESHOLD:
+                power = rider_ftp_watts * POWER_FACTOR_UPHILL_MOD
+            elif avg_gradient < DOWNHILL_GRADIENT_THRESHOLD:
+                power = rider_ftp_watts * POWER_FACTOR_DOWNHILL_MOD
+            else:
+                power = rider_ftp_watts * FLAT_POWER_FACTOR_RULE_BASED 
+            
+            moderate_profile.append(power)
+        population.append(moderate_profile)
     
     # 4. The "Random Mob": Fill the rest with randomly biased profiles
     while len(population) < population_size:
@@ -387,6 +385,10 @@ def initialize_population(num_segments: int, rider_ftp_watts: float, population_
             
             biased_random_profile.append(rider_ftp_watts * power_factor)
         population.append(biased_random_profile)
+    
+    # Hard safety cap — guarantees this function never returns more candidates
+    # than requested, regardless of how the blocks above are structured.
+    population = population[:population_size]
         
     return population
 
@@ -460,6 +462,18 @@ def crossover(parent1: List[float], parent2: List[float], crossover_rate: float)
 def optimize_pacing_ga(
     rider_params: Dict, sim_params: Dict, course_data: Dict, ga_params: Dict, num_segments: int, progress_bar=None
 ) -> Tuple[float, List[float], List[int], List[float], List[float], List[Dict]]: 
+    """Search for a fast macro-segment power profile.
+
+    The rider dictionary supplies FTP, target average power and W'; simulation
+    and course dictionaries supply conditions and the processed GPX route.
+    Each candidate is normalized using estimated durations and simulated twice,
+    with the second pass using durations from the first. Bounds, coasting and
+    W' adjustments mean delivered average power can still differ from the
+    target; callers should compare the actual power as well as finish time.
+
+    Returns finish time, GPX-length power profile, point-to-segment map, macro
+    power profile, macro gradients, simulation log and best-time history.
+    """
     
     # 1. UNPACK DATA
     # Extract the raw course and rider data we need for the simulations.
@@ -481,6 +495,17 @@ def optimize_pacing_ga(
         gpx_to_opt_segment_map, avg_macro_segment_gradients, _ = gpx_tool.get_macro_segment_data(
             gpx_track_points, total_course_distance_m, rider_params=rider_params
         )
+     
+    # --- [NEW] Real per-segment distances, needed for a sane pass-1 duration estimate ---
+    segment_distances_m = [0.0] * num_segments
+    for gpx_idx, seg_idx in enumerate(gpx_to_opt_segment_map):
+        if 0 <= seg_idx < num_segments and gpx_idx + 1 < len(gpx_track_points):
+            segment_distances_m[seg_idx] += (
+                gpx_track_points[gpx_idx + 1]['cumulativeDistanceM']
+                - gpx_track_points[gpx_idx]['cumulativeDistanceM']
+            )
+
+    assumed_avg_speed_mps = physics_engine.convert_kmh_to_mps(30.0)
         
     # 3. INITIALIZE POPULATION (Generation 0)
     # Create the first batch of riders (e.g., 50 candidates).
@@ -516,6 +541,7 @@ def optimize_pacing_ga(
     # --- EVOLUTION LOOP ---
     # Repeat the cycle of Life, Death, and Rebirth for N generations.
     for generation in range(ga_params['num_generations']):
+        print(f"Generation {generation + 1}/{ga_params['num_generations']}...")
         
         # Update UI Progress Bar (if running in Streamlit)
         if progress_bar:
@@ -528,20 +554,22 @@ def optimize_pacing_ga(
         for profile in population:
             current_profile = list(profile)
             
-            # Start with a dummy assumption that every segment takes 1 second.
-            segment_times = [1] * len(current_profile)
+            # Estimate initial durations from segment distance at 30 km/h.
+            segment_times = [max(1.0, d / assumed_avg_speed_mps) for d in segment_distances_m]
             
             # THE "DOUBLE SIM" TRICK
             # We run the simulation twice for every candidate.
             # Pass 1: We guess the segment times. This makes the energy normalization imperfect.
-            # Pass 2: We use the *actual* times from Pass 1 to perfectly balance the energy budget.
+            # Pass 2: Refine the estimate using the durations from Pass 1.
             for _ in range(2): 
                 # Enforce the Energy Budget (Average Power = Target)
                 normalized_profile = normalize_power_profile_time_weighted(
                     current_profile, rider_target_power_watts, segment_times, max_power_watts_overall,
-                    avg_macro_segment_gradients, rider_target_power_watts
+                    avg_macro_segment_gradients, rider_ftp,                                       # rider_ftp, not rider_target_power_watts
+                    available_w_prime_j=rider_w_prime_val
                 )
                 
+                simulated_profile = list(normalized_profile)
                 # Clean up params dict for safety
                 sim_params_safe = sim_params.copy()
                 keys_to_remove = ['gpx_filename', 'ga_population_size', 'ga_num_generations', 'ga_mutation_rate', 'ga_crossover_rate', 'ga_elitism_count', 'ga_mutation_ftp_factor']
@@ -549,10 +577,10 @@ def optimize_pacing_ga(
                     sim_params_safe.pop(key, None)
                 
                 # Run Physics Simulation
-                time_taken, avg_power, sim_log, min_w_prime = physics_engine.simulate_course(
+                time_taken, _, sim_log, _ = physics_engine.simulate_course(
                     **sim_rider_params, **sim_params_safe,
                     gpx_track_points=gpx_track_points, total_course_distance_m=total_course_distance_m,
-                    power_profile_watts=normalized_profile, # <--- KEY CHANGE: Use normalized_profile directly
+                    power_profile_watts=simulated_profile,
                     gpx_to_opt_segment_map=gpx_to_opt_segment_map,
                     report_progress=False,
                     rider_ftp=rider_ftp,
@@ -564,7 +592,7 @@ def optimize_pacing_ga(
                 
                 # Update times for the second pass (Precision refinement)
                 segment_times = get_segment_times_from_log(sim_log, num_segments)
-                current_profile = normalized_profile
+                current_profile = simulated_profile
                 
             # Store the result: (Time, Log, Strategy)
             fitness_scores.append((time_taken, sim_log, current_profile))
@@ -605,12 +633,6 @@ def optimize_pacing_ga(
         
         # D. REPORTING
         generation_history.append(best_overall_time)
-        best_h, best_m, best_s = physics_engine.format_time_hms(best_overall_time)
-        
-        if best_h > 0:
-            print(f"  Generation {generation + 1}/{ga_params['num_generations']}: Current Best Time {best_h}h {best_m}m {best_s}s")
-        else:
-            print(f"  Generation {generation + 1}/{ga_params['num_generations']}: Current Best Time {best_m}m {best_s}s")
 
         if generation == 0:
             time_gen1 = time.time() - start_time_gen1
@@ -643,7 +665,6 @@ def optimize_pacing_ga(
     if progress_bar:
         progress_bar.progress(1.0, text="Optimisation Complete!")
 
-    # [FIX 2] Added 'generation_history' to the return statement (7th item)
     return best_overall_time, optimized_power_profile_full_gpx, gpx_to_opt_segment_map, best_overall_profile, avg_macro_segment_gradients, final_simulation_log, generation_history
 
 def optimize_pacing_greedy_hill_climbing(

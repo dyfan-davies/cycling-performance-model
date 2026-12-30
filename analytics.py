@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""Optional analytics support shared by the Streamlit application.
+
+The helper modifies the installed Streamlit HTML rather than the project page
+content. It avoids reinserting the same tag on repeated Streamlit reruns.
+"""
 
 import streamlit as st
 import pathlib
@@ -8,7 +13,10 @@ import shutil
 
 def inject_ga():
     """
-    Injects the specific GA4 tag (G-YXB3FZ1SLL) into the Streamlit index.html.
+    Insert the configured GA4 tag into Streamlit's installed index.html.
+
+    The operation is skipped if the tag is already present; a missing
+    file or an unwritable installation is reported through the logging module.
     """
     # 1. Path to the Streamlit index.html file in your library installation
     index_path = pathlib.Path(st.__file__).parent / "static" / "index.html"
