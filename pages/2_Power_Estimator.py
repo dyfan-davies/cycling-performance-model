@@ -11,6 +11,10 @@ Logic:
 It uses a Bisection Search algorithm (Binary Search) to iteratively run 
 the physics engine, adjusting the power guess up or down until the 
 simulated time matches the user's target time.
+
+This Streamlit page collects rider and route inputs, calls the reverse solver
+in run_app.py, then simulates the resulting power for the displayed results.
+The solver's result is an estimate based on the configured model assumptions.
 """
 
 import streamlit as st
@@ -31,8 +35,8 @@ import analytics
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 # Inject Google Analytics (Optional)
-#analytics.inject_ga()
 def inject_ga():
+    """Render the optional placeholder analytics tag in a Streamlit iframe."""
     # Replace G-XXXXXXXXXX with your actual Tracking ID
     GA_ID = "G-XXXXXXXXXX"
     

@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+"""Streamlit informational page for the author's background and projects.
+
+This page renders static biography and project sections; it does not simulate
+a route or change the model settings.
+"""
 
 import streamlit as st
 import analytics
 
 # Inject Google Analytics (Optional tracking code)
 def inject_ga():
+    """Render the optional placeholder analytics tag in a Streamlit iframe."""
     # Replace G-XXXXXXXXXX with your actual Tracking ID
     GA_ID = "G-XXXXXXXXXX"
     
@@ -108,35 +114,33 @@ st.markdown("---")
 # --- COLLABORATIONS SECTION (COLUMNS) ---
 # Using 3 columns to organize the lists of organizations horizontally.
 st.subheader("🤝 Collaborations")
-st.markdown("I've been fortunate enough to work on projects with a range of leading sporting organisations, technology companies and research institutions:")
+st.markdown("Throughout my career, I've been fortunate enough to work on some projects with leading governing bodies and research institutions:")
+
 
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.markdown("#### **Sport & Performance Organisations**")
+    st.markdown("#### **Governing Bodies**")
     st.markdown("""
     * **ACC** (*NZ national injury and rehabilitation agency*)
-    * **Great Britain Cycling Team** (*British Cycling*)
     * **FIFA**
     * **New Zealand Rugby**
     * **NZ Provincial Rugby Unions** (*North Harbour, Hawke's Bay, Otago & Wairarapa-Bush*)
-    * **Team England**
     * **UEFA**
-    * **UKSI**
     * **World Rugby**
     """)
 
 with col2:
-    st.markdown("#### **Sports Technology & Industry**")
+    st.markdown("#### **Sports Technology**")
     st.markdown("""
     * **Hawk-Eye Innovations**
-    * **HITIQ**
+    * **HitiQ**
     * **Labosport**
     * **Prevent Biometrics**
     """)
 
 with col3:
-    st.markdown("#### **Academic & Research Institutions**")
+    st.markdown("#### **Academia**")
     st.markdown("""
     * **Auckland University of Technology**
     * **Cardiff University**
@@ -150,13 +154,14 @@ st.markdown("---")
 st.markdown("""
 ### 📬 Contact me
 
+[**Connect on LinkedIn**](https://www.linkedin.com/in/dyfan-davies/)
+
 **Want a deeper dive?** The web demo has limits to ensure server stability, but I can run high-fidelity simulations offline. Reach out if you want a run with ***custom manual course segmentation*** or ***expanded generations and population values***.
 
 **Feedback & Bugs:** Your feedback helps improve this tool. If you spot a discrepancy in the physics, find a bug, or have a feature request or suggestion, please let me know!
 
-**Work & Chat:** I’m always happy to connect with people working in ***Engineering***, ***Research*** and ***Research & Development***. If you’d like to discuss science, sport, engineering or anything in between, feel free to connect with me on LinkedIn below!
+**Work & Chat:** I’m currently exploring new opportunities, preferably in ***Engineering***, ***Research*** or ***Research & Development***. If you’d like to discuss potential opportunities, or just chat about science, sport, and anything in between, feel free to connect with me on LinkedIn below!
 
-[**Connect on LinkedIn**](https://www.linkedin.com/in/dyfan-davies/)
 
 """)
 

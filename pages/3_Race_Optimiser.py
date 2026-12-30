@@ -5,17 +5,22 @@ APP MODULE: RACE STRATEGY OPTIMISER
 -----------------------------------
 This is the "Brain" of the application.
 Input:  Course & Rider Parameters
-Output: An optimal pacing strategy (Power vs Distance)
+Output: A candidate pacing strategy (Power vs Distance)
 
 Logic:
 1.  **Smart Initialization:** Estimates a realistic target power using Critical Power (CP) models.
-2.  **Genetic Algorithm:** Evolves a population of pacing strategies over generations 
-    to find the fastest way to ride the course without "bonking" (depleting W').
-3.  **Comparative Analysis:** Visualizes exactly where time is gained/lost compared 
+2.  **Genetic Algorithm:** Evolves a population of pacing strategies over generations.
+3.  **Comparative Analysis:** Visualizes estimated time gained/lost compared
     to a standard constant-power effort.
+
+This page builds rider, simulation and course dictionaries from the Streamlit
+inputs and delegates the GA to run_app.run_selected_optimization. The physics
+engine may reduce requested power when W' depletes. Comparisons are model
+estimates and should be checked against the actual average powers.
 """
 
 import streamlit as st
+import io
 import sys
 import os
 import matplotlib.pyplot as plt
@@ -28,7 +33,7 @@ import pydeck as pdk
 import gpx_tool
 import physics_engine
 import optimizer
-from run_app import run_selected_optimization
+from run_app import create_stem_sticker, run_selected_optimization
 import analytics
 
 
@@ -39,6 +44,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 # Inject Google Analytics (Optional)
 def inject_ga():
+    """Render the optional placeholder analytics tag in a Streamlit iframe."""
     # Replace G-XXXXXXXXXX with your actual Tracking ID
     GA_ID = "G-XXXXXXXXXX"
     
@@ -171,7 +177,7 @@ def plot_comparative_analysis(log_baseline: List[Dict], log_optimized: List[Dict
 
     ax2.plot(dist_base, speed_base, label='Constant Power Speed', color='tab:red', linewidth=2, alpha=0.6)
     ax2.plot(dist_opt, speed_opt, label='Optimised Speed', color='tab:blue', linewidth=2, linestyle='--')
-
+    
     ax2.set_title('Speed Response to Constant vs Optimised Power Profiles', fontsize=14, pad=25, fontweight = 'bold')
     ax2.set_xlabel('Distance (km)', fontsize=12)
     ax2.set_ylabel('Speed (km/h)', fontsize=12)
@@ -232,13 +238,14 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_pr
 
     # Power Line
     ax2 = ax1.twinx()
-    
+    ##
     ax2.yaxis.tick_left()
     ax2.yaxis.set_label_position("left")
-    
+
     ax2.set_ylabel('Target Power (Watts)', fontsize=12, fontweight='bold')
     ax2.plot(distances_km, target_power_curve, color='black', linewidth=2.5, label='Target Power')
     
+    ##
     ax1.yaxis.tick_right()
     ax1.yaxis.set_label_position("right")
 
@@ -283,11 +290,11 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_pr
 
     max_power = max(optimized_power_profile) if optimized_power_profile else 300
     ax2.set_ylim(0, max_power * 1.5) 
-
+    
     ftp_label = f"FTP"#" ({int(rider_ftp)}W)"
     ax2.axhline(y=rider_ftp, color='red', linestyle='--', linewidth=1, alpha=0.8, label=ftp_label)
     ax2.text(distances_km[0], rider_ftp + 5, ftp_label, color='red', fontsize=13, ha='left', va='bottom')
-    
+
     # Legend
     lines_1, labels_1 = ax1.get_legend_handles_labels()
     lines_2, labels_2 = ax2.get_legend_handles_labels()
@@ -665,8 +672,8 @@ if file_path:
         
         # 3. RUN BUTTON
         if st.button("🧬 Start Evolutionary Optimisation", type="primary", width="stretch"):
-            if rider_mass <= 0 or bike_mass <= 0 or cda <= 0:
-                st.error("❌ Physics Error: Inputs must be > 0.")
+            if rider_mass <= 0 or bike_mass <= 0 or cda <= 0 or rider_ftp <= 0:
+                st.error("❌ Physics Error: Rider mass, bike mass, CdA and FTP must be > 0.")
                 st.stop()
 
             # A. Setup Data Objects
@@ -702,6 +709,17 @@ if file_path:
                     st.markdown(f"🎯 Smart Pacing: Adjusted target power from {int(rider_ftp)}W (FTP) to {int(smart_target_power)}W using a critical power model for an estimated {int(est_time//60)} minute effort.")
                 else:
                     rider_params['rider_target_power_watts'] = rider_ftp
+
+            # Share the exact segmentation between the optimiser and sticker.
+            segment_map, segment_gradients, segment_count = gpx_tool.get_macro_segment_data(
+                course_data['gpx_track_points'], course_data['total_course_distance_m'],
+                rider_params=rider_params
+            )
+            course_data.update({
+                'gpx_to_opt_segment_map': segment_map,
+                'avg_macro_segment_gradients': segment_gradients,
+                'num_dynamic_segments': segment_count,
+            })
 
             # C. RUN GENETIC ALGORITHM
             optimizer.GA_POPULATION_SIZE = pop_size
@@ -845,6 +863,34 @@ if file_path:
                 fig_guide = plot_pacing_strategy_guide(gpx_result['name'], gpx_result['trackPoints'], macro_profile, rider_ftp, metrics)
                 if fig_guide:
                     st.pyplot(fig_guide)
+
+                st.subheader("🚴 Stem Sticker")
+                st.caption(
+                    "A printable guide to the optimised effort for this course, "
+                    "read from bottom (start) to top (finish). "
+                    "Distances are in miles; watts are approximate where consecutive "
+                    "segments in the same effort zone are combined. Blocks may not be to scale."
+                )
+                sticker = create_stem_sticker(
+                    gpx_result['name'], course_data['gpx_track_points'],
+                    course_data['gpx_to_opt_segment_map'], macro_profile,
+                    rider_ftp, metrics
+                )
+                if sticker is None:
+                    st.warning("The stem sticker could not be created for this route.")
+                else:
+                    sticker_buffer = io.BytesIO()
+                    try:
+                        sticker.savefig(sticker_buffer, format="png", bbox_inches="tight", dpi=300)
+                    finally:
+                        plt.close(sticker)
+                    sticker_png = sticker_buffer.getvalue()
+                    st.image(sticker_png, width=320)
+                    st.download_button(
+                        "Download stem sticker (PNG)", sticker_png,
+                        file_name="stem_sticker.png", mime="image/png",
+                        on_click="ignore"
+                    )
 
                 # Table
                 if metrics:

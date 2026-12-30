@@ -7,9 +7,12 @@ This is the "Forward" Simulator.
 Input:  Constant Power (Watts)
 Output: Speed & Time
 
-Unlike the Optimizer (which solves for Power given a Time), this tool 
-runs the physics engine in its standard direction to predict performance 
-for a steady effort.
+Unlike the pacing optimiser, this tool runs the physics engine with a
+constant target power profile rather than searching for a varying strategy.
+
+Streamlit reruns this page on interaction. The sidebar gathers rider, surface
+and weather inputs; the GPX parser prepares the route, and the physics engine
+simulates a constant target profile. Results include summary values and plots.
 """
 
 import streamlit as st
@@ -29,9 +32,8 @@ import analytics
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
 
 # Inject Google Analytics (Optional tracking)
-#analytics.inject_ga()
-
 def inject_ga():
+    """Render the optional placeholder analytics tag in a Streamlit iframe."""
     # Replace G-XXXXXXXXXX with your actual Tracking ID
     GA_ID = "G-XXXXXXXXXX"
     
