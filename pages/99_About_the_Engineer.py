@@ -37,7 +37,7 @@ Hey! I’m Dyfan, thanks for looking at my project!
 
 I grew up playing sport and was always curious about why things worked the way they did. That curiosity pulled me from the pitch into the lab, leading me to study physics and eventually sports engineering. I’m into all kinds of projects, not just sport. I really enjoy taking a tough question or a pile of data and turning it into something real. Whether that’s a tool you can actually play around with or just a clear graphic, I enjoy the process of making sense of the numbers and putting them in simple terms.
 
-I built this application as a side project to explore performance questions through modelling and analysis. Through it, I explore questions around modelling, optimisation and performance analysis, from simulating dynamic systems to testing pacing strategies using genetic algorithms.
+I built this application as a side project to explore cycling performance through modelling and analysis. It combines physics simulation and genetic algorithms to test pacing strategies.
 
 Thanks again for taking the time to look at my project! I have some more info on my background below. 
 
@@ -79,7 +79,7 @@ with st.expander("🏉 Rugby Head Impact Study (World Rugby & New Zealand Rugby)
     st.markdown("""
     **Project:** *Women's Community Rugby Head Impact Study*
     
-    I led a team collecting head impact data in community rugby using instrumented mouthguards. We captured real-time player acceleration during competitive games, helping build the largest global database of comparable rugby impact data.
+    I led a team collecting head impact data in community rugby using instrumented mouthguards. We captured real-time player acceleration during competitive games, helping build what was then the largest global database of comparable rugby impact data.
     """)
 
 with st.expander("📏 Laser Linewidth Measurement System (Cardiff University)"):
@@ -108,12 +108,12 @@ st.markdown("---")
 # --- COLLABORATIONS SECTION (COLUMNS) ---
 # Using 3 columns to organize the lists of organizations horizontally.
 st.subheader("🤝 Collaborations")
-st.markdown("I've been fortunate enough to work on projects with a range of leading sporting organisations, technology companies and research institutions:")
+st.markdown("I’ve been fortunate to work on projects with sporting and health organisations, technology companies, and universities:”)
 
 col1, col2, col3 = st.columns(3)
 
 with col1:
-    st.markdown("#### **Sport & Performance Organisations**")
+    st.markdown("#### **Governing & National Bodies**")
     st.markdown("""
     * **ACC** (*NZ national injury and rehabilitation agency*)
     * **Great Britain Cycling Team** (*British Cycling*)
@@ -127,7 +127,7 @@ with col1:
     """)
 
 with col2:
-    st.markdown("#### **Sports Technology & Industry**")
+    st.markdown("#### **Sports Technology**")
     st.markdown("""
     * **Hawk-Eye Innovations**
     * **HITIQ**
@@ -136,7 +136,7 @@ with col2:
     """)
 
 with col3:
-    st.markdown("#### **Academic & Research Institutions**")
+    st.markdown("#### **Academia**")
     st.markdown("""
     * **Auckland University of Technology**
     * **Cardiff University**
@@ -150,7 +150,7 @@ st.markdown("---")
 st.markdown("""
 ### 📬 Contact me
 
-**Want a deeper dive?** The web demo has limits to ensure server stability, but I can run high-fidelity simulations offline. Reach out if you want a run with ***custom manual course segmentation*** or ***expanded generations and population values***.
+**Want a deeper dive?** The web demo has limits to ensure server stability, but I can run simulations with custom segmentation and larger optimisation runs offline. Reach out if you want a run with ***custom manual course segmentation*** or ***expanded generations and population values***.
 
 **Feedback & Bugs:** Your feedback helps improve this tool. If you spot a discrepancy in the physics, find a bug, or have a feature request or suggestion, please let me know!
 
