@@ -20,21 +20,17 @@ results. Times and power are simulation estimates, not measured performance.
 import gpx_tool
 import physics_engine
 import optimizer
+from datetime import datetime
+from pathlib import Path
+import math
+import os
+import re
 import time
 import json
 import statistics
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MultipleLocator
 from typing import Tuple, List, Dict
-
-# _____________________________________________________________________________
-
-# --- ### --- 1. RUNTIME CONFIGURATION FLAGS --- ### ---
-#DEBUG_WIND_PRINTS = False 
-# Set to True to protect against large files. Set to False for maximum precision.
-USE_SMART_DOWNSAMPLING = True
-
-# _____________________________________________________________________________
 
 # _____________________________________________________________________________
 
@@ -375,12 +371,14 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     hatch pattern per zone so it doesn't rely on color alone.
 
     Returns a Matplotlib figure so callers can save it to a file or memory.
-    When ``to_scale`` is true, block heights represent route distances and
-    leader lines connect spaced labels to their actual segment boundaries.
+    When ``to_scale`` is true, block heights represent route distances;
+    otherwise all blocks have equal height. Leader lines point to segment starts.
     ``macro_metrics`` is retained for compatibility with the offline caller.
     """
     import matplotlib.pyplot as plt
     import matplotlib.patches as patches
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.textpath import TextPath
  
     if not gpx_track_points or not gpx_to_opt_segment_map or not optimized_power_profile:
         print("Warning: Missing data for stem sticker.")
@@ -448,8 +446,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
                 'watts_list': [seg['watts']]
             })
  
-    # Use evenly spaced cue blocks when proportional blocks would overlap.
-    # The distance labels remain the actual segment boundaries in either layout.
+    # Distance labels always show the start of each merged segment.
     total_distance = distances_miles[-1]
     starts = [seg['start'] for seg in merged_segments]
     distance_precision = 2 if total_distance < 10 else 1
@@ -459,20 +456,18 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
             break
         distance_precision += 1
     max_distance_label = max(len(f"{distance:.{distance_precision}f}mi") for distance in starts)
-    scaled_effort_x = 1.3 + 0.1 * max(0, max_distance_label - 5)
-    centres = [(seg['start'] + seg['end']) / 2 for seg in merged_segments]
-    min_gap = total_distance * 0.04
-    even_blocks = not to_scale and (
-        any(b - a < min_gap for a, b in zip(starts, starts[1:]))
-        or any(b - a < min_gap for a, b in zip(centres, centres[1:]))
-        or total_distance - starts[-1] < min_gap
-    )
-    plot_height = len(merged_segments) if even_blocks else total_distance
-    figure_height = max(8.5, len(merged_segments) * 0.28 + 2) if even_blocks or to_scale else 8.5
+    effort_x = 1.3 + 0.1 * max(0, max_distance_label - 5)
+    plot_height = total_distance if to_scale else len(merged_segments)
+    figure_height = max(8.5, len(merged_segments) * 0.28 + 2)
     fig, ax = plt.subplots(figsize=(2.4, figure_height), dpi=300)
+    bold_font = FontProperties(weight='bold')
+    zone_widths = {
+        feel: TextPath((0, 0), feel, size=8, prop=bold_font).get_extents().width
+        for feel in {seg['zone']['feel'] for seg in merged_segments}
+    }
     for i, seg in enumerate(merged_segments):
-        start_y = i if even_blocks else seg['start']
-        height = 1 if even_blocks else seg['end'] - seg['start']
+        start_y = seg['start'] if to_scale else i
+        height = seg['end'] - seg['start'] if to_scale else 1
         zone = seg['zone']
  
         # Draw the colored block, with a hatch pattern as a redundant cue
@@ -494,29 +489,19 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
  
         avg_watts = int(sum(seg['watts_list']) / len(seg['watts_list']))
  
-        # On the scaled version, spaced labels point to the true boundary.
+        # Spaced labels and leader lines identify each segment start.
         mile_text = f"{seg['start']:.{distance_precision}f}mi"
-        label_y = i * total_distance / len(merged_segments) if to_scale else start_y
-        if to_scale:
-            ax.plot([0.57, 0.7], [start_y, label_y], color='black', linewidth=0.5)
-        ax.text(0.74 if to_scale else 0.61, label_y, mile_text,
+        label_y = (i + 0.5) * plot_height / len(merged_segments)
+        ax.plot([0.5, 0.7], [start_y, label_y], color='black', linewidth=0.5)
+        ax.text(0.74, label_y, mile_text,
                 va='center', ha='left', fontsize=7)
         
-        zone_text = f"{zone['feel']}"
-        detail_text = f" {avg_watts}W"
-        
-        zone_offsets = {'RECOVER': 1.9, 'TEMPO': 1.73, 'THRESHOLD+': 2.2}
-        detail_x = zone_offsets.get(zone['feel'], 1.15 + 0.05 * len(zone_text) + 0.05)
-        
-        effort_y = label_y if to_scale else start_y + height / 2
-        if to_scale:
-            ax.text(scaled_effort_x, effort_y, f"{zone_text}  {avg_watts}W",
-                    va='center', ha='left', fontsize=8, fontweight='bold')
-        else:
-            ax.text(1.13, effort_y, zone_text,
-                    va='center', ha='left', fontsize=8, fontweight='bold')
-            ax.text(detail_x, effort_y, detail_text,
-                    va='center', ha='left', fontsize=7, fontweight='normal')
+        zone_text = zone['feel']
+        ax.text(effort_x, label_y, zone_text,
+                va='center', ha='left', fontsize=8, fontweight='bold')
+        ax.annotate(f"{avg_watts}W", xy=(effort_x, label_y), xycoords='data',
+                    xytext=(zone_widths[zone_text] + 4, 0), textcoords='offset points',
+                    va='center', ha='left', fontsize=7)
  
     # Finish marker
     ax.plot([0.05, 0.57], [plot_height, plot_height], color='black', linewidth=1.6)
@@ -528,13 +513,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     ax.set_xlim(0, 2.6)
     ax.axis('off')
  
-    if to_scale:
-        title = f"{course_name}\n(distance to scale)"
-    elif even_blocks:
-        title = f"{course_name}\n(blocks not to scale)"
-    else:
-        title = course_name
-    ax.set_title(title, fontsize=9, fontweight='bold', pad=10)
+    ax.set_title(course_name, fontsize=9, fontweight='bold', pad=10)
  
     # Legend matching the zone colours/hatches
     legend_elements = [
@@ -549,7 +528,36 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     return fig
 
 
-def generate_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, optimized_power_profile, rider_ftp, macro_metrics, output_path="stem_sticker.png", to_scale=False):
+def stem_sticker_output_paths(rider_params, sim_params, average_power, output_dir):
+    """Create distinct, descriptive paths for the two offline sticker layouts."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    route = Path(sim_params['gpx_filename']).stem
+    route = re.sub(r'[^\w.-]+', '_', route).strip('._')[:40]
+    while len(route.encode('utf-8')) > 80:
+        route = route[:-1]
+    route = route.rstrip('._') or "course"
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+    population = sim_params.get('ga_population_size', optimizer.GA_POPULATION_SIZE)
+    generations = sim_params.get('ga_num_generations', optimizer.GA_NUM_GENERATIONS)
+    prefix = (
+        f"{route}_{rider_params['rider_mass']:g}kg"
+        f"_FTP{rider_params['rider_ftp_watts']:g}W"
+        f"_target{rider_params['rider_target_power_watts']:.1f}W"
+        f"_avg{average_power:.1f}W"
+        f"_pop{population}_gen{generations}_{timestamp}"
+    )
+    suffix = 1
+    while True:
+        run_name = prefix if suffix == 1 else f"{prefix}_{suffix}"
+        equal_path = output_dir / f"{run_name}_equal_blocks.png"
+        scaled_path = output_dir / f"{run_name}_to_scale.png"
+        if not equal_path.exists() and not scaled_path.exists():
+            return equal_path, scaled_path
+        suffix += 1
+
+
+def generate_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, optimized_power_profile, rider_ftp, macro_metrics, output_path=None, to_scale=False):
     """Save and display an offline stem sticker."""
     fig = create_stem_sticker(
         course_name, gpx_track_points, gpx_to_opt_segment_map,
@@ -557,9 +565,17 @@ def generate_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map,
     )
     if fig is None:
         return
-    fig.savefig(output_path, bbox_inches='tight', dpi=300)
-    plt.show()
-    plt.close(fig)
+    try:
+        if output_path is None:
+            output_dir = Path(__file__).resolve().parent / "Stem Stickers"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            layout = "to_scale" if to_scale else "equal_blocks"
+            output_path = output_dir / f"stem_sticker_{timestamp}_{layout}.png"
+        fig.savefig(output_path, bbox_inches='tight', dpi=300)
+        plt.show()
+    finally:
+        plt.close(fig)
  
     print(f"\n--- Saved Stem Sticker to '{output_path}' ---")
  
@@ -1111,6 +1127,7 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
     final_genetic_profile = None 
     final_genetic_gradients = None 
     final_genetic_metrics = None 
+    final_genetic_avg_power = None
     final_optimized_time_seconds = None
     final_constant_log = None         
     final_optimized_log = None
@@ -1200,6 +1217,7 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
                  final_genetic_profile = macro_profile
                  final_genetic_gradients = gradients
                  final_genetic_metrics = current_metrics 
+                 final_genetic_avg_power = current_avg_power
                  final_optimized_log = current_sim_log
                  final_optimized_time_seconds = current_time
             
@@ -1265,7 +1283,7 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
                  final_optimized_time_seconds
               )
              
-             # Generate the "Stem Sticker" graphic
+             # Generate the pacing guide and both stem sticker layouts.
              plot_pacing_strategy_guide(
                      course_data['name'], 
                      course_data['gpx_track_points'],
@@ -1274,14 +1292,19 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
                      rider_params['rider_ftp_watts'],
                      final_genetic_metrics
                  )
-             
+
+             sticker_dir = Path(__file__).resolve().parent / "Stem Stickers"
+             equal_path, scaled_path = stem_sticker_output_paths(
+                    rider_params, sim_params, final_genetic_avg_power, sticker_dir
+                )
              generate_stem_sticker(
                     course_data['name'], 
                     course_data['gpx_track_points'],
                     course_data['gpx_to_opt_segment_map'],
                     final_genetic_profile,
                     rider_params['rider_ftp_watts'],
-                    final_genetic_metrics
+                    final_genetic_metrics,
+                    output_path=equal_path
                 )
 
              generate_stem_sticker(
@@ -1291,7 +1314,7 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
                     final_genetic_profile,
                     rider_params['rider_ftp_watts'],
                     final_genetic_metrics,
-                    output_path="stem_sticker_to_scale.png",
+                    output_path=scaled_path,
                     to_scale=True
                 )
         
@@ -1334,19 +1357,82 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
 
 # --- ### --- 5. APPLICATION ENTRY POINT --- ### ---
 
+def resolve_offline_run_settings(config):
+    """Resolve and validate offline run settings without changing the config."""
+    run = config.get('run_settings', {})
+    opt = config['optimization_settings']
+    if not isinstance(run, dict):
+        raise ValueError("run_settings must be a JSON object.")
+    for key in ('run_genetic_algorithm', 'run_greedy_quick', 'run_greedy_moderate',
+                'auto_calculate_power_target'):
+        if not isinstance(opt.get(key, False), bool):
+            raise ValueError(f"optimization_settings.{key} must be true or false.")
+    test_mode = run.get('test_mode', False)
+    auto_downsample = run.get('auto_downsample', True)
+    if not isinstance(test_mode, bool) or not isinstance(auto_downsample, bool):
+        raise ValueError("run_settings.test_mode and auto_downsample must be true or false.")
+
+    num_runs = run.get('num_comparative_runs', 1)
+    if type(num_runs) is not int or num_runs < 1:
+        raise ValueError("run_settings.num_comparative_runs must be a positive integer.")
+
+    population = opt.get('test_ga_population_size', 4) if test_mode else opt['ga_population_size']
+    generations = opt.get('test_ga_num_generations', 2) if test_mode else opt['ga_num_generations']
+    elitism = opt.get('test_ga_elitism_count', 2) if test_mode else opt.get('ga_elitism_count', 2)
+    if opt['run_genetic_algorithm']:
+        if type(population) is not int or population < 1:
+            raise ValueError("GA population must be a positive integer.")
+        if type(generations) is not int or generations < 1:
+            raise ValueError("GA generations must be a positive integer.")
+        if type(elitism) is not int or not 0 <= elitism <= population:
+            raise ValueError("GA elitism must be an integer between zero and the population.")
+        if elitism < population and population < 4:
+            raise ValueError("GA population must be at least 4 when breeding new candidates.")
+
+    return {
+        'test_mode': test_mode,
+        'auto_downsample': auto_downsample,
+        'num_comparative_runs': num_runs,
+        'ga_population_size': population,
+        'ga_num_generations': generations,
+        'ga_elitism_count': elitism,
+    }
+
+
+def resolve_offline_segmentation(config, gpx_filename):
+    """Select manual boundaries only for the matching GPX filename."""
+    mode = config['course_settings'].get('segmentation_mode', 'automatic')
+    if mode not in ('automatic', 'route_specific'):
+        raise ValueError("course_settings.segmentation_mode must be 'automatic' or 'route_specific'.")
+    if mode == 'automatic':
+        return None, "Automatic (selected in config)"
+
+    routes = config.get('manual_segment_boundaries_km', {})
+    if not isinstance(routes, dict):
+        raise ValueError("manual_segment_boundaries_km must map GPX filenames to lists.")
+    route_name = Path(gpx_filename).name
+    matches = [name for name in routes if os.path.normcase(name) == os.path.normcase(route_name)]
+    if not matches:
+        return None, f"Automatic (no manual boundaries configured for {route_name})"
+    if len(matches) > 1:
+        raise ValueError(f"Multiple manual boundary entries match {route_name}.")
+
+    boundaries = routes[matches[0]]
+    if (not isinstance(boundaries, list) or not boundaries
+            or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                   or not math.isfinite(value) or value < 0 for value in boundaries)):
+        raise ValueError(f"Manual boundaries for {route_name} must be a non-empty list of non-negative distances in km.")
+    return boundaries, f"Manual for {route_name} ({len(boundaries)} configured boundaries)"
+
+
 def main():
     """Run the offline comparison using config.json and the configured GPX."""
     print("Script execution started...")
     start_time_script = time.time()
-    MANUAL_SEGMENT_BOUNDARIES_KM = [0.00, 0.83, 3.70, 5.70, 6.80, 8.60, 11.10, 14.20, 16.10, 18.00, 19.20, 21.00, 24.20, 26.80, 29.90, 32.00, 36.00, 38.50, 42.10, 46.50, 49.40, 51.10, 53.60, 56.00, 57.70, 58.53, 61.38, 63.39, 64.48, 66.33, 68.77, 71.87, 73.79, 75.63, 76.86, 78.65, 81.88, 84.45, 87.56, 89.67, 94.09, 97.18, 99.07, 101.67, 105.06, 106.77, 109.23, 111.67, 113.11]
+    # Historical alternative Graean boundary sets, kept for reference:
     #[0.0, 0.83, 3.7, 5.7, 6.8, 8.6, 11.1, 14.2, 16.1, 18.0, 19,2, 21.0, 24.2, 26.8, 29.9, 32.0, 36.0, 38.5, 42.1, 46.5, 49.4, 51.1, 53.6, 56.0, 57.7, 59.2, 61.4, 64.5, 66.7, 68.8, 71.9, 73.8, 75.7, 78.7, 81.9, 84.4, 87.6, 93.6, 97.8, 102.2, 106.8, 109.2, 111.7, 113.1]                                                           
     #[0.0, 3.7, 6.8, 11.1, 16.1, 21.0, 24.2, 26.8, 29.9, 32.0, 36.0, 38.5, 42.1, 46.5, 49.4, 51.1, 53.6, 56.5, 57.7, 59.2, 61.4, 64.5, 67.3, 68.8, 71.9, 73.8, 75.7, 78.7, 81.9, 84.4, 87.6, 93.6, 97.8, 102.2, 106.8, 109.2, 113.1]
     #[0.0, 3.7, 6.8, 11.1, 16.1, 21.0, 24.2, 26.8, 29.9, 36.0, 42.1, 46.5, 51.1, 53.6, 57.7, 61.4, 64.5, 68.8, 73.8, 78.7, 81.9, 84.4, 87.6, 93.6, 97.8, 102.2, 106.8, 109.2, 113.1]
-    
-    # Defaults for internal flags (can be toggled by the developer here)
-    RUN_GREEDY_QUICK = False
-    RUN_GREEDY_MODERATE = False
-    RUN_GENETIC_ALGORITHM = True
     
     # 1. LOAD CONFIGURATION
     # Read the 'config.json' file which acts as the control panel for the app.
@@ -1357,6 +1443,7 @@ def main():
     except FileNotFoundError:
         print("Error: 'config.json' not found.")
         return
+    run_settings = resolve_offline_run_settings(config)
     
     
     # --- 2. DEFINE "OFFLINE SIDEBAR" DICTIONARIES ---
@@ -1431,7 +1518,7 @@ def main():
     }
 
     # --- 3. PARSE SIMULATION SETTINGS ---
-    # Calculates Rolling Resistance (Crr) by addinVg Tyre Crr + Surface Crr.
+    # Calculates Rolling Resistance (Crr) by adding tyre and surface Crr.
     c_cfg = config['course_settings']
     s_cfg = config['simulation_settings']
     
@@ -1444,6 +1531,9 @@ def main():
     
     # Check for manual override (Power User feature)
     manual_crr = s_cfg.get('manual_crr_override', 0.0)
+    if (isinstance(manual_crr, bool) or not isinstance(manual_crr, (int, float))
+            or not math.isfinite(manual_crr) or manual_crr < 0):
+        raise ValueError("simulation_settings.manual_crr_override must be a non-negative number.")
     if manual_crr > 0:
         final_crr = manual_crr
         #print(f"  > Rolling Resistance: Using Manual Override ({final_crr})")
@@ -1452,6 +1542,8 @@ def main():
         #print(f"  > Rolling Resistance: {tyre_crr} (Tyre) + {surf_crr} (Surface) = {final_crr:.4f}")
 
     friction_mu = get_lookup_value(s_cfg['friction_input'], FRICTION_OPTIONS, "Friction (Mu)")
+    if not isinstance(s_cfg['enable_cornering_model'], bool):
+        raise ValueError("simulation_settings.enable_cornering_model must be true or false.")
     
     # Package simulation parameters
     sim_params = {
@@ -1474,23 +1566,58 @@ def main():
     RUN_GENETIC_ALGORITHM = opt_settings['run_genetic_algorithm']
     
     # Inject GA settings into the simulation parameters so the optimizer can find them later.
-    sim_params['ga_population_size'] = opt_settings['ga_population_size']
-    sim_params['ga_num_generations'] = opt_settings['ga_num_generations']
+    sim_params['ga_population_size'] = run_settings['ga_population_size']
+    sim_params['ga_num_generations'] = run_settings['ga_num_generations']
     sim_params['ga_mutation_rate'] = opt_settings.get('ga_mutation_rate', 0.3)
     sim_params['ga_crossover_rate'] = opt_settings.get('ga_crossover_rate', 0.8)
-    sim_params['ga_elitism_count'] = opt_settings.get('ga_elitism_count', 2)
+    sim_params['ga_elitism_count'] = run_settings['ga_elitism_count']
     sim_params['ga_mutation_ftp_factor'] = opt_settings.get('ga_mutation_ftp_factor', 0.1)
+
+    manual_boundaries, segmentation_description = resolve_offline_segmentation(
+        config, sim_params['gpx_filename']
+    )
+    print("\n--- Active Offline Settings ---")
+    print(f"Test mode: {'ON' if run_settings['test_mode'] else 'OFF'}")
+    if RUN_GENETIC_ALGORITHM:
+        print(f"GA: population {sim_params['ga_population_size']}, "
+              f"generations {sim_params['ga_num_generations']}, "
+              f"elitism {sim_params['ga_elitism_count']}")
+        print(f"  Mutation rate: {sim_params['ga_mutation_rate']:.0%}; "
+              f"crossover rate: {sim_params['ga_crossover_rate']:.0%}; "
+              f"mutation step: {sim_params['ga_mutation_ftp_factor']:.0%} of target power")
+        if run_settings['test_mode']:
+            print("  Test GA settings override the normal population, generations and elitism.")
+        if sim_params['ga_elitism_count'] == sim_params['ga_population_size']:
+            print("  Warning: all candidates are retained; no new candidates will be bred.")
+    else:
+        print("GA: OFF")
+    print(f"Greedy quick: {'ON' if RUN_GREEDY_QUICK else 'OFF'}; "
+          f"greedy moderate: {'ON' if RUN_GREEDY_MODERATE else 'OFF'}")
+    print(f"Comparison runs: {run_settings['num_comparative_runs']}")
+    print(f"GPX downsampling: {'ON (maximum 3,500 points)' if run_settings['auto_downsample'] else 'OFF'}")
+    print(f"Segmentation: {segmentation_description}")
+    if manual_crr > 0:
+        print(f"Rolling resistance: manual Crr {final_crr:.4f} "
+              "(overrides tyre and surface choices)")
+    else:
+        print(f"Rolling resistance: tyre {tyre_crr:.4f} + surface {surf_crr:.4f} = {final_crr:.4f}")
+    print(f"Cornering model: {'ON' if sim_params['enable_cornering_model'] else 'OFF'}")
+    if sim_params['enable_cornering_model']:
+        print(f"  Friction coefficient: {friction_mu:.2f}; rider skill factor: {sim_params['rider_skill_factor']:.2f}")
+    else:
+        print("  Friction and rider skill settings are not applied.")
+    print(f"Power target: {'automatically adjusted' if opt_settings.get('auto_calculate_power_target', False) else 'FTP'}")
+    print("Starting elevation: taken from GPX (overrides the configured value)")
     
     # --- 5. GPX PROCESSING ---
     print(f"--- Processing GPX File: {sim_params['gpx_filename']} ---")
     # 1. READ FILE
     # Parse the GPX file to get raw latitude/longitude/elevation points.
-    # 'USE_SMART_DOWNSAMPLING' reduces huge files (e.g. 10,000 points) to manageble sizes 
-    # without losing the shape of the hills.
+    # Downsampling limits large files but can remove route detail.
     gpx_result_dict = gpx_tool.parse_gpx_file(
-    sim_params['gpx_filename'], 
-    auto_downsample=USE_SMART_DOWNSAMPLING
-)
+        sim_params['gpx_filename'],
+        auto_downsample=run_settings['auto_downsample']
+    )
     gpx_track_points = gpx_result_dict['trackPoints']
     
     if gpx_track_points:
@@ -1525,7 +1652,7 @@ def main():
         gpx_track_points,
         total_course_distance_m,
         rider_params=rider_params,
-        manual_boundaries_km=MANUAL_SEGMENT_BOUNDARIES_KM 
+        manual_boundaries_km=manual_boundaries
     )
     end_time_segmentation = time.time()
     #print(f"*** Segmentation Calculation Time: {end_time_segmentation - start_time_segmentation:.2f} seconds ***")
@@ -1582,9 +1709,8 @@ def main():
     print(f"Global Wind: {sim_params['global_wind_speed_kmh']:.1f} km/h from {sim_params['global_wind_direction_from_deg']:.1f}°")
     
     # START THE MAIN ALGORITHM
-    NUM_COMPARATIVE_RUNS = 1 
     run_comparative_test(
-        NUM_COMPARATIVE_RUNS,
+        run_settings['num_comparative_runs'],
         rider_params,
         sim_params,
         course_data,
