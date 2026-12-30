@@ -366,7 +366,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, gpx_to_opt_segment
 
 
 
-def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, optimized_power_profile, rider_ftp, macro_metrics):
+def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, optimized_power_profile, rider_ftp, macro_metrics, to_scale=False):
     """
     Generates a compact vertical stem cue strip.
     Redesigned for a rider WITHOUT a power meter: leads with feel/effort description
@@ -375,6 +375,8 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     hatch pattern per zone so it doesn't rely on color alone.
 
     Returns a Matplotlib figure so callers can save it to a file or memory.
+    When ``to_scale`` is true, block heights represent route distances and
+    leader lines connect spaced labels to their actual segment boundaries.
     ``macro_metrics`` is retained for compatibility with the offline caller.
     """
     import matplotlib.pyplot as plt
@@ -450,15 +452,23 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     # The distance labels remain the actual segment boundaries in either layout.
     total_distance = distances_miles[-1]
     starts = [seg['start'] for seg in merged_segments]
+    distance_precision = 2 if total_distance < 10 else 1
+    while distance_precision < 6:
+        labels = [f"{distance:.{distance_precision}f}" for distance in starts + [total_distance]]
+        if len(set(labels)) == len(labels):
+            break
+        distance_precision += 1
+    max_distance_label = max(len(f"{distance:.{distance_precision}f}mi") for distance in starts)
+    scaled_effort_x = 1.3 + 0.1 * max(0, max_distance_label - 5)
     centres = [(seg['start'] + seg['end']) / 2 for seg in merged_segments]
     min_gap = total_distance * 0.04
-    even_blocks = (
+    even_blocks = not to_scale and (
         any(b - a < min_gap for a, b in zip(starts, starts[1:]))
         or any(b - a < min_gap for a, b in zip(centres, centres[1:]))
         or total_distance - starts[-1] < min_gap
     )
     plot_height = len(merged_segments) if even_blocks else total_distance
-    figure_height = max(8.5, len(merged_segments) * 0.28 + 2) if even_blocks else 8.5
+    figure_height = max(8.5, len(merged_segments) * 0.28 + 2) if even_blocks or to_scale else 8.5
     fig, ax = plt.subplots(figsize=(2.4, figure_height), dpi=300)
     for i, seg in enumerate(merged_segments):
         start_y = i if even_blocks else seg['start']
@@ -484,9 +494,12 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
  
         avg_watts = int(sum(seg['watts_list']) / len(seg['watts_list']))
  
-        # Mile marker sits right at the boundary tick.
-        mile_text = f"{seg['start']:.2f}mi" if total_distance < 10 else f"{seg['start']:.1f}mi"
-        ax.text(0.61, start_y, mile_text,
+        # On the scaled version, spaced labels point to the true boundary.
+        mile_text = f"{seg['start']:.{distance_precision}f}mi"
+        label_y = i * total_distance / len(merged_segments) if to_scale else start_y
+        if to_scale:
+            ax.plot([0.57, 0.7], [start_y, label_y], color='black', linewidth=0.5)
+        ax.text(0.74 if to_scale else 0.61, label_y, mile_text,
                 va='center', ha='left', fontsize=7)
         
         zone_text = f"{zone['feel']}"
@@ -495,14 +508,19 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
         zone_offsets = {'RECOVER': 1.9, 'TEMPO': 1.73, 'THRESHOLD+': 2.2}
         detail_x = zone_offsets.get(zone['feel'], 1.15 + 0.05 * len(zone_text) + 0.05)
         
-        ax.text(1.13, start_y + height / 2, zone_text,
-                va='center', ha='left', fontsize=8, fontweight='bold')
-        ax.text(detail_x, start_y + height / 2, detail_text,
-                va='center', ha='left', fontsize=7, fontweight='normal')
+        effort_y = label_y if to_scale else start_y + height / 2
+        if to_scale:
+            ax.text(scaled_effort_x, effort_y, f"{zone_text}  {avg_watts}W",
+                    va='center', ha='left', fontsize=8, fontweight='bold')
+        else:
+            ax.text(1.13, effort_y, zone_text,
+                    va='center', ha='left', fontsize=8, fontweight='bold')
+            ax.text(detail_x, effort_y, detail_text,
+                    va='center', ha='left', fontsize=7, fontweight='normal')
  
     # Finish marker
     ax.plot([0.05, 0.57], [plot_height, plot_height], color='black', linewidth=1.6)
-    finish_text = f"{total_distance:.2f}mi" if total_distance < 10 else f"{total_distance:.1f}mi"
+    finish_text = f"{total_distance:.{distance_precision}f}mi"
     ax.text(0.1, plot_height * 1.02, f"{finish_text} (FINISH)", va='center', ha='left',
             fontsize=7.5, fontweight='bold')
  
@@ -510,7 +528,12 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     ax.set_xlim(0, 2.6)
     ax.axis('off')
  
-    title = f"{course_name}\n(blocks not to scale)" if even_blocks else course_name
+    if to_scale:
+        title = f"{course_name}\n(distance to scale)"
+    elif even_blocks:
+        title = f"{course_name}\n(blocks not to scale)"
+    else:
+        title = course_name
     ax.set_title(title, fontsize=9, fontweight='bold', pad=10)
  
     # Legend matching the zone colours/hatches
@@ -526,11 +549,11 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     return fig
 
 
-def generate_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, optimized_power_profile, rider_ftp, macro_metrics, output_path="stem_sticker.png"):
-    """Save and display the offline stem sticker as before."""
+def generate_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, optimized_power_profile, rider_ftp, macro_metrics, output_path="stem_sticker.png", to_scale=False):
+    """Save and display an offline stem sticker."""
     fig = create_stem_sticker(
         course_name, gpx_track_points, gpx_to_opt_segment_map,
-        optimized_power_profile, rider_ftp, macro_metrics
+        optimized_power_profile, rider_ftp, macro_metrics, to_scale=to_scale
     )
     if fig is None:
         return
@@ -1259,6 +1282,17 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
                     final_genetic_profile,
                     rider_params['rider_ftp_watts'],
                     final_genetic_metrics
+                )
+
+             generate_stem_sticker(
+                    course_data['name'],
+                    course_data['gpx_track_points'],
+                    course_data['gpx_to_opt_segment_map'],
+                    final_genetic_profile,
+                    rider_params['rider_ftp_watts'],
+                    final_genetic_metrics,
+                    output_path="stem_sticker_to_scale.png",
+                    to_scale=True
                 )
         
         # Print raw segment data to console for debugging
