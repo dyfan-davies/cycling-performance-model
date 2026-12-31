@@ -880,7 +880,7 @@ if file_path:
                 st.caption(
                     "A printable guide to the optimised effort for this course, "
                     "read from bottom (start) to top (finish). "
-                    "Distances in miles and their lines mark the start of each "
+                    "Distances in kilometres and their lines mark the start of each "
                     "effort. Watts are approximate where "
                     "consecutive segments in the same effort zone are combined."
                 )
