@@ -59,8 +59,36 @@ OFFLINE_SETTINGS = {
         # Downsampling can change the route shape, gradients and detected corners.
         # This is independent of test_mode; use the same setting when comparing runs.
     },
+    "chart_settings": {
+        "show_optional_charts": False,
+        # Input: True / False
+        # Master switch: False hides every optional chart below. True uses each
+        # individual switch. The pacing guide and stem stickers are unaffected.
+
+        "show_segmented_elevation": True,
+        # Input: True / False
+        # Show the elevation profile with the optimiser's segment boundaries.
+
+        "show_baseline_performance": True,
+        # Input: True / False
+        # Show the constant-power performance chart for each comparison run.
+
+        "show_ga_performance": True,
+        # Input: True / False
+        # Show the genetic-algorithm performance chart for each comparison run.
+
+        "show_ga_convergence": True,
+        # Input: True / False
+        # Show how the genetic algorithm's best time changes over generations.
+
+        "show_comparison": True,
+        # Input: True / False
+        # Show the constant-versus-optimised comparison for the selected GA run.
+        # The pacing guide and both stem stickers still appear when a GA run
+        # completes successfully, regardless of these optional chart switches.
+    },
     "course_settings": {
-        "gpx_filename": str(Path("GPX files") / "Graean_Cymru_UCI.gpx"),
+        "gpx_filename": str(Path("GPX files") / "Harriet_Afternoon_Ride.gpx"),
         # Change the filename after "GPX files" to select another route in that
         # folder. The folder is relative to the working directory. Alternatively,
         # replace the whole value with an absolute path in quotes.
@@ -608,10 +636,10 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
  
     # Hatch cues distinguish the four pacing bands alongside colour.
     zones = (
-        {'label': 'EASY', 'feel': 'EASY', 'color': '#2980b9', 'hatch': '..'},
+        {'label': 'EASY', 'feel': 'EASY', 'color': '#2980b9', 'hatch': ''},
         {'label': 'TEMPO', 'feel': 'TEMPO', 'color': '#f1c40f', 'hatch': ''},
-        {'label': 'PUSH', 'feel': 'PUSH', 'color': '#e67e22', 'hatch': '--'},
-        {'label': 'HARD', 'feel': 'HARD', 'color': '#c0392b', 'hatch': '///'},
+        {'label': 'PUSH', 'feel': 'PUSH', 'color': '#ee9140', 'hatch': '/'},
+        {'label': 'HARD', 'feel': 'HARD', 'color': '#c0392b', 'hatch': '..'},
     )
  
     # 2. PREPARE DISTANCES AND BOUNDARIES
@@ -735,10 +763,9 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
  
     # Legend matching the zone colours/hatches
     legend_elements = [
-        patches.Patch(facecolor='#2980b9', edgecolor='black', linewidth=0.5, hatch='..', label='Easy'),
-        patches.Patch(facecolor='#f1c40f', edgecolor='black', linewidth=0.5, label='Tempo'),
-        patches.Patch(facecolor='#e67e22', edgecolor='black', linewidth=0.5, hatch='--', label='Push'),
-        patches.Patch(facecolor='#c0392b', edgecolor='black', linewidth=0.5, hatch='///', label='Hard')
+        patches.Patch(facecolor=zone['color'], edgecolor='black', linewidth=0.5,
+                      hatch=zone['hatch'], label=label)
+        for zone, label in reversed(list(zip(zones, PACING_EFFORT_LEGEND)))
     ]
     ax.legend(handles=legend_elements, loc='upper center', bbox_to_anchor=(0.5, -0.02), fontsize=7, frameon=False,
           handlelength=4, handleheight=2)
@@ -1321,13 +1348,16 @@ def run_selected_optimization(optimization_type: str, rider_params: Dict, sim_pa
     # Package all results into a single tuple for the main function to use.
     return final_time, avg_power, final_power_profile_full_gpx, final_simulation_log, strategy_display_name, macro_segment_metrics_output, avg_macro_segment_gradients, optimized_macro_profile, generation_history
 
-def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, course_data: Dict, run_greedy_quick: bool, run_greedy_moderate: bool, run_genetic: bool, progress_bar=None):
+def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, course_data: Dict, run_greedy_quick: bool, run_greedy_moderate: bool, run_genetic: bool, progress_bar=None, chart_settings=None):
     """
     The Benchmarker.
     Runs the Baseline (Constant Power) first.
     Then runs the selected advanced strategies (Greedy, Genetic).
     Finally, prints a "Leaderboard" showing exactly how much faster the Algorithm was.
     """
+    if chart_settings is None:
+        chart_settings = OFFLINE_SETTINGS['chart_settings']
+    charts = resolve_offline_chart_settings(chart_settings)
     
     # 1. INITIALIZE SCOREBOARD
     # We create empty lists to store the results of every run.
@@ -1395,7 +1425,8 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
             print(f"  > Baseline (Constant Power) Time: {time_str}")
             
         # Show the Baseline chart
-        plot_performance_profile(constant_sim_log, "Baseline: Constant Power")
+        if charts['show_baseline_performance']:
+            plot_performance_profile(constant_sim_log, "Baseline: Constant Power")
         
         # Log Stats
         all_times["Constant"].append(constant_ftp_time)
@@ -1426,10 +1457,11 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
             if strategy_name == "Genetic":
                  # Show the "Evolved" chart
                  run_label = f" (Run {run_idx + 1})" if num_runs > 1 else ""
-                 plot_performance_profile(current_sim_log, f"Optimised: Genetic Algorithm{run_label}")
+                 if charts['show_ga_performance']:
+                     plot_performance_profile(current_sim_log, f"Optimised: Genetic Algorithm{run_label}")
 
                  # Show the "Learning Curve" (Did it get smarter over time?)
-                 if gen_history:
+                 if charts['show_ga_convergence'] and gen_history:
                      plot_convergence_history(gen_history, f"Genetic Algorithm Convergence{run_label} (Diminishing Returns)")
 
                  if completed:
@@ -1560,7 +1592,7 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
     
     # 6. GENERATE COMPARISON CHART
     # The "Red Line vs Blue Line" graph
-    if final_constant_log and final_optimized_log:
+    if charts['show_comparison'] and final_constant_log and final_optimized_log:
         plot_comparative_performance(final_constant_log, final_optimized_log, course_data['name'])
 
         # --- [DIAGNOSTIC] Segment-by-segment time comparison ---
@@ -1597,6 +1629,18 @@ def calculate_ga_elitism_count(population, elitism_percent):
         raise ValueError("GA elitism percentage must be a number between 0 and 100.")
     return int((Decimal(str(elitism_percent)) * population / 100).quantize(
         Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def resolve_offline_chart_settings(settings):
+    """Validate chart switches and apply the optional-chart master switch."""
+    if not isinstance(settings, dict):
+        raise ValueError("chart_settings must be a dictionary.")
+    keys = ('show_optional_charts', 'show_segmented_elevation', 'show_baseline_performance',
+            'show_ga_performance', 'show_ga_convergence', 'show_comparison')
+    for key in keys:
+        if not isinstance(settings.get(key), bool):
+            raise ValueError(f"chart_settings.{key} must be True or False.")
+    return {key: settings['show_optional_charts'] and settings[key] for key in keys[1:]}
 
 
 def resolve_offline_run_settings(config):
@@ -1680,6 +1724,8 @@ def main():
     print("\n--- Loading Offline Settings from run_app.py ---")
     config = OFFLINE_SETTINGS
     run_settings = resolve_offline_run_settings(config)
+    chart_settings = config['chart_settings']
+    charts = resolve_offline_chart_settings(chart_settings)
     
     
     # --- 2. DEFINE "OFFLINE SIDEBAR" DICTIONARIES ---
@@ -1831,6 +1877,7 @@ def main():
     print(f"Greedy quick: {'ON' if RUN_GREEDY_QUICK else 'OFF'}; "
           f"greedy moderate: {'ON' if RUN_GREEDY_MODERATE else 'OFF'}")
     print(f"Comparison runs: {run_settings['num_comparative_runs']}")
+    print(f"Optional charts: {'ON (individual switches apply)' if chart_settings['show_optional_charts'] else 'OFF'}")
     print(f"GPX downsampling: {'ON (maximum 3,500 points)' if run_settings['auto_downsample'] else 'OFF'}")
     print(f"Segmentation: {segmentation_description}")
     if manual_crr > 0:
@@ -1900,7 +1947,8 @@ def main():
     course_data['num_dynamic_segments'] = num_dynamic_segments
     
     # Debug Plot: Show the user where we think the hills are.
-    plot_segments_on_profile(gpx_track_points, gpx_to_opt_segment_map, course_data['name'])
+    if charts['show_segmented_elevation']:
+        plot_segments_on_profile(gpx_track_points, gpx_to_opt_segment_map, course_data['name'])
     
     # --- 6. AUTO-CALCULATE POWER SWITCH ---
     # Checks if the user wants the "Smart Target" feature.
@@ -1953,7 +2001,8 @@ def main():
         course_data,
         run_greedy_quick=RUN_GREEDY_QUICK,
         run_greedy_moderate=RUN_GREEDY_MODERATE,
-        run_genetic=RUN_GENETIC_ALGORITHM
+        run_genetic=RUN_GENETIC_ALGORITHM,
+        chart_settings=chart_settings
     )
     """
     # --- 8. BONUS: REVERSE SOLVER TEST ---

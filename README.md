@@ -17,7 +17,14 @@ power limits and coasting can prevent an exact match to the target.
 
 * **⏱️ Ride Time Calculator:** Predicts finish time given a fixed power output, accounting for mass, aerodynamics, and rolling resistance.
 * **⚡ Power Estimator:** Reverse-calculates the required average power (Watts) to achieve a specific target finish time using bisection search.
-* **📈 Race Strategy Optimiser:** Uses an evolutionary algorithm to search for an efficient distribution of power across a course. After a successful run, preview and download equal-block and distance-proportional PNG stem stickers, with distances in miles. The offline runner saves both versions too.
+* **📈 Race Strategy Optimiser:** Uses an evolutionary algorithm to search for an efficient distribution of power across a course. After a successful run, preview and download equal-block and distance-proportional PNG stem stickers, with distances in kilometres. The offline runner saves both versions too.
+
+The pacing guide and stickers use four broad cues: Easy below 75% of FTP,
+Tempo from 75% to below 95%, Push from 95% to below 110%, and Hard at 110%
+or above. These cues are not precise training zones; target watts provide the
+more specific instruction.
+Sticker labels are centred on their blocks in both layouts. On the
+distance-proportional version, labels for very short blocks may overlap.
 
 The online optimiser allows populations of 4–10 and 2–10 generations. It
 retains 10% of the population as elites, rounded to the nearest whole candidate
@@ -84,6 +91,10 @@ Run `python run_app.py` from the project directory. Edit the commented
   repeated. The final genetic pacing report, comparison and stickers use the
   fastest completed GA run and its corresponding baseline; per-run plots remain
   available. `auto_downsample` controls the 3,500-point GPX limit.
+* `chart_settings.show_optional_charts` is the master switch for the five
+  optional offline charts. Set it to `False` to hide all five, or to `True`
+  to use their individual switches. The pacing guide and both stem stickers
+  remain enabled when a GA run completes successfully.
 * Set `course_settings.gpx_filename` to the route file. The default points to
   the `GPX files` folder relative to the project working directory; change the
   filename to select another route in that folder, or provide an absolute path.
