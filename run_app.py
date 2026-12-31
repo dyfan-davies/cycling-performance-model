@@ -243,6 +243,25 @@ OFFLINE_SETTINGS = {
 
 # --- ### --- 2. VISUALIZATION & REPORTING --- ### ---
 
+EASY_EFFORT_LIMIT = 0.75
+TEMPO_EFFORT_LIMIT = 0.90
+PACING_EFFORT_LEGEND = (
+    f"Easy (<{EASY_EFFORT_LIMIT:.0%} FTP)",
+    f"Tempo ({EASY_EFFORT_LIMIT:.0%} to <{TEMPO_EFFORT_LIMIT:.0%} FTP)",
+    f"Hard (>={TEMPO_EFFORT_LIMIT:.0%} FTP)",
+)
+
+
+def pacing_effort_index(watts, rider_ftp):
+    """Return the broad pacing cue index: Easy, Tempo or Hard."""
+    fraction = watts / rider_ftp
+    if fraction < EASY_EFFORT_LIMIT:
+        return 0
+    if fraction < TEMPO_EFFORT_LIMIT:
+        return 1
+    return 2
+
+
 def plot_segments_on_profile(gpx_track_points: List[Dict], gpx_to_opt_segment_map: List[int], course_name: str, fig_name: str = 'segmented_elevation_profile_pre_opt.png'):
     """
     Visualizes how the Optimizer sees the world.
@@ -438,10 +457,9 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, gpx_to_opt_segment
     """
     Generates the Race Guide.
     It creates a clean, color-coded visual guide:
-    - Blue: Easy (Recovery)
-    - Yellow: Threshold
-    - Red: VO2 Max (Attack)
-    This is what the rider would actually tape to their bike stem.
+    - Blue: Easy
+    - Yellow: Tempo
+    - Red: Hard
     """
     import matplotlib.pyplot as plt
     from matplotlib.lines import Line2D
@@ -491,12 +509,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, gpx_to_opt_segment
     #ax2.plot(distances_km, target_power_curve, color='black', linewidth=2.5, label='Target Power')    
     ax2.plot(distances_miles, target_power_curve, color='black', linewidth=2.5, label='Target Power')    
     
-    # 3. DEFINE ZONES (Traffic Light Logic)
-    def get_zone_color(watts):
-        pct = watts / rider_ftp
-        if pct < 0.75: return '#3498db' # Blue (Easy/Recovery)
-        elif pct < 1.05: return '#f1c40f' # Yellow (Threshold/Hard)
-        else: return '#e74c3c' # Red (VO2 Max/Attack)
+    colors = ('#3498db', '#f1c40f', '#e74c3c')
         
     # 4. DRAW COLORED BLOCKS
     # We iterate through the segments and color-code the area under the power line
@@ -527,7 +540,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, gpx_to_opt_segment
         end_dist = distances_miles[end_idx]
         
         # Pick the color (Blue/Yellow/Red)
-        color = get_zone_color(watts)
+        color = colors[pacing_effort_index(watts, rider_ftp)]
         
         # Draw the colored rectangle
         ax2.fill_between([start_dist, end_dist], 0, [watts, watts], color=color, alpha=0.4)
@@ -556,7 +569,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, gpx_to_opt_segment
                     Line2D([0], [0], color='#e74c3c', lw=4, alpha=0.6)]
     
     ax1.legend(lines_1 + lines_2 + custom_lines,
-                ['Elevation', 'Target Power', ftp_label, 'Easy (Z1-2)', 'Threshold (Z3-4)', 'VO2 Max (Z5+)'],
+                ['Elevation', 'Target Power', ftp_label, *PACING_EFFORT_LEGEND],
                 loc='upper left', bbox_to_anchor=(1.08, 1), borderaxespad=0.)
    
     plt.tight_layout() 
@@ -591,17 +604,12 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
         print("Warning: Missing data for stem sticker.")
         return
  
-    # 1. ZONE LOGIC (feel-based, colorblind-safer palette, redundant hatch cue)
-    # Blue -> Amber -> Red ramp instead of green/yellow/red: blue and red stay
-    # distinguishable across the common forms of colorblindness, unlike green/red.
-    def get_zone(watts):
-        pct = watts / rider_ftp
-        if pct < 0.75:
-            return {'label': 'EASY', 'feel': 'RECOVER', 'color': '#2980b9', 'hatch': '..'}
-        elif pct < 1.05:
-            return {'label': 'STEADY', 'feel': 'TEMPO', 'color': '#f1c40f', 'hatch': ''}
-        else:
-            return {'label': 'HARD', 'feel': 'THRESHOLD+', 'color': '#c0392b', 'hatch': '///'}
+    # Blue/amber/red and hatch cues distinguish the three pacing bands.
+    zones = (
+        {'label': 'EASY', 'feel': 'EASY', 'color': '#2980b9', 'hatch': '..'},
+        {'label': 'TEMPO', 'feel': 'TEMPO', 'color': '#f1c40f', 'hatch': ''},
+        {'label': 'HARD', 'feel': 'HARD', 'color': '#c0392b', 'hatch': '///'},
+    )
  
     # 2. PREPARE DISTANCES AND BOUNDARIES
     distances_miles = [p['cumulativeDistanceM'] / 1609.34 for p in gpx_track_points]
@@ -628,7 +636,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
         if height <= 0:
             continue
  
-        zone = get_zone(watts)
+        zone = zones[pacing_effort_index(watts, rider_ftp)]
         raw_segments.append({
             'start': start_dist, 'end': end_dist, 'watts': watts,
             'zone': zone
@@ -639,7 +647,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
         return
  
     # 4. MERGE CONSECUTIVE SEGMENTS SHARING THE SAME ZONE
-    # Cuts down line count for a rider reading this at speed -- a run of "STEADY"
+    # Cuts down line count for a rider reading this at speed -- a run of "TEMPO"
     # blocks in the same zone collapse into one labeled block.
     merged_segments = []
     for seg in raw_segments:
@@ -724,9 +732,9 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
  
     # Legend matching the zone colours/hatches
     legend_elements = [
-        patches.Patch(facecolor='#2980b9', edgecolor='black', linewidth=0.5, hatch='..', label='Recover'),
+        patches.Patch(facecolor='#2980b9', edgecolor='black', linewidth=0.5, hatch='..', label='Easy'),
         patches.Patch(facecolor='#f1c40f', edgecolor='black', linewidth=0.5, label='Tempo'),
-        patches.Patch(facecolor='#c0392b', edgecolor='black', linewidth=0.5, hatch='///', label='Threshold+')
+        patches.Patch(facecolor='#c0392b', edgecolor='black', linewidth=0.5, hatch='///', label='Hard')
     ]
     ax.legend(handles=legend_elements, loc='upper center', bbox_to_anchor=(0.5, -0.02), fontsize=7, frameon=False,
           handlelength=4, handleheight=2)
