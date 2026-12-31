@@ -244,7 +244,7 @@ OFFLINE_SETTINGS = {
 # --- ### --- 2. VISUALIZATION & REPORTING --- ### ---
 
 EASY_EFFORT_LIMIT = 0.75
-TEMPO_EFFORT_LIMIT = 0.90
+TEMPO_EFFORT_LIMIT = 0.95
 PACING_EFFORT_LEGEND = (
     f"Easy (<{EASY_EFFORT_LIMIT:.0%} FTP)",
     f"Tempo ({EASY_EFFORT_LIMIT:.0%} to <{TEMPO_EFFORT_LIMIT:.0%} FTP)",
@@ -591,7 +591,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     hatch pattern per zone so it doesn't rely on color alone.
 
     Returns a Matplotlib figure so callers can save it to a file or memory.
-    When ``to_scale`` is true, block heights represent route distances;
+    Distances are in kilometres. When ``to_scale`` is true, block heights represent route distances;
     otherwise all blocks have equal height. Leader lines point to segment starts.
     ``macro_metrics`` is retained for compatibility with the offline caller.
     """
@@ -612,7 +612,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     )
  
     # 2. PREPARE DISTANCES AND BOUNDARIES
-    distances_miles = [p['cumulativeDistanceM'] / 1609.34 for p in gpx_track_points]
+    distances_km = [p['cumulativeDistanceM'] / 1000.0 for p in gpx_track_points]
  
     segment_boundaries = [0]
     for i in range(1, len(gpx_track_points)):
@@ -630,8 +630,8 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
         seg_id = min(seg_id, len(optimized_power_profile) - 1)
         watts = optimized_power_profile[seg_id]
  
-        start_dist = distances_miles[start_idx]
-        end_dist = distances_miles[end_idx]
+        start_dist = distances_km[start_idx]
+        end_dist = distances_km[end_idx]
         height = end_dist - start_dist
         if height <= 0:
             continue
@@ -662,7 +662,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
             })
  
     # Distance labels always show the start of each merged segment.
-    total_distance = distances_miles[-1]
+    total_distance = distances_km[-1]
     starts = [seg['start'] for seg in merged_segments]
     distance_precision = 2 if total_distance < 10 else 1
     while distance_precision < 6:
@@ -670,7 +670,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
         if len(set(labels)) == len(labels):
             break
         distance_precision += 1
-    max_distance_label = max(len(f"{distance:.{distance_precision}f}mi") for distance in starts)
+    max_distance_label = max(len(f"{distance:.{distance_precision}f}km") for distance in starts)
     effort_x = 1.3 + 0.1 * max(0, max_distance_label - 5)
     plot_height = total_distance if to_scale else len(merged_segments)
     figure_height = max(8.5, len(merged_segments) * 0.28 + 2)
@@ -704,11 +704,11 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
  
         avg_watts = int(sum(seg['watts_list']) / len(seg['watts_list']))
  
-        # Spaced labels and leader lines identify each segment start.
-        mile_text = f"{seg['start']:.{distance_precision}f}mi"
-        label_y = (i + 0.5) * plot_height / len(merged_segments)
+        # Centre each label on its block; the leader points to the segment start.
+        distance_text = f"{seg['start']:.{distance_precision}f}km"
+        label_y = start_y + height / 2
         ax.plot([0.5, 0.7], [start_y, label_y], color='black', linewidth=0.5)
-        ax.text(0.74, label_y, mile_text,
+        ax.text(0.74, label_y, distance_text,
                 va='center', ha='left', fontsize=7)
         
         zone_text = zone['feel']
@@ -720,7 +720,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
  
     # Finish marker
     ax.plot([0.05, 0.57], [plot_height, plot_height], color='black', linewidth=1.6)
-    finish_text = f"{total_distance:.{distance_precision}f}mi"
+    finish_text = f"{total_distance:.{distance_precision}f}km"
     ax.text(0.1, plot_height * 1.02, f"{finish_text} (FINISH)", va='center', ha='left',
             fontsize=7.5, fontweight='bold')
  
