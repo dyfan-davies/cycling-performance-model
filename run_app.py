@@ -245,21 +245,26 @@ OFFLINE_SETTINGS = {
 
 EASY_EFFORT_LIMIT = 0.75
 TEMPO_EFFORT_LIMIT = 0.95
+PUSH_EFFORT_LIMIT = 1.10
+PACING_EFFORT_COLORS = ('#3498db', '#f1c40f', '#e67e22', '#e74c3c')
 PACING_EFFORT_LEGEND = (
     f"Easy (<{EASY_EFFORT_LIMIT:.0%} FTP)",
     f"Tempo ({EASY_EFFORT_LIMIT:.0%} to <{TEMPO_EFFORT_LIMIT:.0%} FTP)",
-    f"Hard (>={TEMPO_EFFORT_LIMIT:.0%} FTP)",
+    f"Push ({TEMPO_EFFORT_LIMIT:.0%} to <{PUSH_EFFORT_LIMIT:.0%} FTP)",
+    f"Hard (>={PUSH_EFFORT_LIMIT:.0%} FTP)",
 )
 
 
 def pacing_effort_index(watts, rider_ftp):
-    """Return the broad pacing cue index: Easy, Tempo or Hard."""
+    """Return the broad pacing cue index: Easy, Tempo, Push or Hard."""
     fraction = watts / rider_ftp
     if fraction < EASY_EFFORT_LIMIT:
         return 0
     if fraction < TEMPO_EFFORT_LIMIT:
         return 1
-    return 2
+    if fraction < PUSH_EFFORT_LIMIT:
+        return 2
+    return 3
 
 
 def plot_segments_on_profile(gpx_track_points: List[Dict], gpx_to_opt_segment_map: List[int], course_name: str, fig_name: str = 'segmented_elevation_profile_pre_opt.png'):
@@ -459,6 +464,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, gpx_to_opt_segment
     It creates a clean, color-coded visual guide:
     - Blue: Easy
     - Yellow: Tempo
+    - Orange: Push
     - Red: Hard
     """
     import matplotlib.pyplot as plt
@@ -509,8 +515,6 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, gpx_to_opt_segment
     #ax2.plot(distances_km, target_power_curve, color='black', linewidth=2.5, label='Target Power')    
     ax2.plot(distances_miles, target_power_curve, color='black', linewidth=2.5, label='Target Power')    
     
-    colors = ('#3498db', '#f1c40f', '#e74c3c')
-        
     # 4. DRAW COLORED BLOCKS
     # We iterate through the segments and color-code the area under the power line
     segment_boundaries = [0]
@@ -539,8 +543,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, gpx_to_opt_segment
         #end_dist = distances_km[end_idx]
         end_dist = distances_miles[end_idx]
         
-        # Pick the color (Blue/Yellow/Red)
-        color = colors[pacing_effort_index(watts, rider_ftp)]
+        color = PACING_EFFORT_COLORS[pacing_effort_index(watts, rider_ftp)]
         
         # Draw the colored rectangle
         ax2.fill_between([start_dist, end_dist], 0, [watts, watts], color=color, alpha=0.4)
@@ -564,9 +567,8 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, gpx_to_opt_segment
     # Custom Legend
     lines_1, labels_1 = ax1.get_legend_handles_labels()
     lines_2, labels_2 = ax2.get_legend_handles_labels()
-    custom_lines = [Line2D([0], [0], color='#3498db', lw=4, alpha=0.6),
-                    Line2D([0], [0], color='#f1c40f', lw=4, alpha=0.6), 
-                    Line2D([0], [0], color='#e74c3c', lw=4, alpha=0.6)]
+    custom_lines = [Line2D([0], [0], color=color, lw=4, alpha=0.6)
+                    for color in PACING_EFFORT_COLORS]
     
     ax1.legend(lines_1 + lines_2 + custom_lines,
                 ['Elevation', 'Target Power', ftp_label, *PACING_EFFORT_LEGEND],
@@ -604,10 +606,11 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
         print("Warning: Missing data for stem sticker.")
         return
  
-    # Blue/amber/red and hatch cues distinguish the three pacing bands.
+    # Hatch cues distinguish the four pacing bands alongside colour.
     zones = (
         {'label': 'EASY', 'feel': 'EASY', 'color': '#2980b9', 'hatch': '..'},
         {'label': 'TEMPO', 'feel': 'TEMPO', 'color': '#f1c40f', 'hatch': ''},
+        {'label': 'PUSH', 'feel': 'PUSH', 'color': '#e67e22', 'hatch': '--'},
         {'label': 'HARD', 'feel': 'HARD', 'color': '#c0392b', 'hatch': '///'},
     )
  
@@ -734,6 +737,7 @@ def create_stem_sticker(course_name, gpx_track_points, gpx_to_opt_segment_map, o
     legend_elements = [
         patches.Patch(facecolor='#2980b9', edgecolor='black', linewidth=0.5, hatch='..', label='Easy'),
         patches.Patch(facecolor='#f1c40f', edgecolor='black', linewidth=0.5, label='Tempo'),
+        patches.Patch(facecolor='#e67e22', edgecolor='black', linewidth=0.5, hatch='--', label='Push'),
         patches.Patch(facecolor='#c0392b', edgecolor='black', linewidth=0.5, hatch='///', label='Hard')
     ]
     ax.legend(handles=legend_elements, loc='upper center', bbox_to_anchor=(0.5, -0.02), fontsize=7, frameon=False,
