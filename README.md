@@ -17,7 +17,18 @@ power limits and coasting can prevent an exact match to the target.
 
 * **⏱️ Ride Time Calculator:** Predicts finish time given a fixed power output, accounting for mass, aerodynamics, and rolling resistance.
 * **⚡ Power Estimator:** Reverse-calculates the required average power (Watts) to achieve a specific target finish time using bisection search.
-* **📈 Race Strategy Optimiser:** Uses an evolutionary algorithm to search for an efficient distribution of power across a course. After a successful run, preview and download a printable PNG stem sticker showing the pacing guide in miles.
+* **📈 Race Strategy Optimiser:** Uses an evolutionary algorithm to search for an efficient distribution of power across a course. After a successful run, preview and download equal-block and distance-proportional PNG stem stickers, with distances in miles. The offline runner saves both versions too.
+
+The online optimiser allows populations of 4–10 and 2–10 generations. It
+retains 10% of the population as elites, rounded to the nearest whole candidate
+with halves rounded up and a minimum of one.
+
+Offline stickers are saved in `Stem Stickers` beside `run_app.py`. Their
+filenames include the GPX filename, rider weight, FTP, target and actual average
+power, GA population and generations, and the creation timestamp. The two versions
+have `equal_blocks` and `to_scale` suffixes. Existing stickers are not moved.
+Route names are shortened and cleaned for safe filenames; the filename does not
+record every simulation setting.
 
 ## 🛠️ System Architecture
 
@@ -51,13 +62,55 @@ elevations.
     streamlit run Home.py
     ```
 
+The Streamlit demo courses are loaded from the `GPX files` folder relative to
+the project working directory. Keep the demo files there when running locally
+or deploying the app; uploaded GPX files are unaffected.
+
 For the focused model regression tests, run `python -m unittest discover -s tests`.
+
+### Offline run settings
+
+Run `python run_app.py` from the project directory. Edit the commented
+`OFFLINE_SETTINGS` section near the top of `run_app.py`:
+
+* `run_settings.test_mode`: `True` uses the smaller `test_ga_*` population,
+  generations and elitism; `False` uses the normal `ga_*` settings. Test mode
+  changes only GA settings, not the physics or route detail.
+* `ga_elitism_percent` and `test_ga_elitism_percent` set the percentage of each
+  population retained unchanged. Counts are rounded to the nearest whole
+  candidate, with halves rounded up. For example, 10% of 50 retains 5, and
+  test-mode 25% of 4 retains 1. Small percentages may round to zero.
+* `run_settings.num_comparative_runs` controls how often the comparison is
+  repeated. The final genetic pacing report, comparison and stickers use the
+  fastest completed GA run and its corresponding baseline; per-run plots remain
+  available. `auto_downsample` controls the 3,500-point GPX limit.
+* Set `course_settings.gpx_filename` to the route file. The default points to
+  the `GPX files` folder relative to the project working directory; change the
+  filename to select another route in that folder, or provide an absolute path.
+  `segmentation_mode` can be `manual_segmentation` or `automatic`. With
+  `manual_segmentation`, the runner uses the boundaries in
+  `manual_segment_boundaries_km` for the matching **filename**, or automatic
+  segmentation if there is no match. Graean's boundaries are included.
+  To add another manual course, add its filename and a list of distances in km
+  to that section. `automatic` ignores all manual boundaries.
+  The former name `route_specific` remains supported for older configurations.
+* `manual_crr_override` above zero replaces the tyre-plus-surface Crr. Set it
+  to zero to use those choices instead. Starting elevation comes from the GPX,
+  overriding `starting_elevation_m`.
+
+The terminal shows the active settings and overrides before simulation. For GA
+breeding, use a population of at least four and fewer elites than the population.
+Keeping every candidate as an elite is allowed but produces no new candidates.
+These settings affect the offline runner, not the Streamlit page controls.
+The separate batch experiment runners still read `config.json`; changes there
+do not update `OFFLINE_SETTINGS`, or vice versa. Their demo routes are also read
+from the `GPX files` folder.
 
 ### Reading the code
 
 * `Home.py` and `pages/` provide the Streamlit interface; the numbered pages
   gather inputs and call the model helpers.
-* `run_app.py` runs the offline comparison from `config.json` and exposes
+* `run_app.py` runs the offline comparison using `OFFLINE_SETTINGS` and exposes
   orchestration helpers used by the Streamlit pages.
 * `gpx_tool.py` parses and segments routes; `physics_engine.py` simulates a
   power profile; `optimizer.py` searches over segment power profiles.
