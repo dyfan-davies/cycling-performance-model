@@ -232,6 +232,8 @@ if demo_choice != "None":
     }
     
     selected_file = demo_files.get(demo_choice)
+    if selected_file:
+        selected_file = os.path.join("GPX files", selected_file)
     
     if selected_file and os.path.exists(selected_file):
         file_path = selected_file

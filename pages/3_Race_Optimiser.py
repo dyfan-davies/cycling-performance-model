@@ -33,7 +33,7 @@ import pydeck as pdk
 import gpx_tool
 import physics_engine
 import optimizer
-from run_app import create_stem_sticker, run_selected_optimization
+from run_app import calculate_ga_elitism_count, create_stem_sticker, run_selected_optimization
 import analytics
 
 
@@ -153,7 +153,7 @@ def plot_comparative_analysis(log_baseline: List[Dict], log_optimized: List[Dict
     ax1_twin.grid(False) 
 
     # Power Lines
-    ax1.plot(dist_base, power_base, label='Constant Power (Baseline)', color='tab:red', linewidth=2, alpha=0.7)
+    ax1.plot(dist_base, power_base, label='Constant Power (Baseline)', color='tab:red', linewidth=2, alpha=0.7, linestyle='--')
     ax1.plot(dist_opt, power_opt, label='Optimised Strategy', color='tab:blue', linewidth=2, linestyle='--')
     
     ax1.set_title('Constant vs Optimised Power Pacing Over Course Profile', fontsize=14, pad=33, fontweight = 'bold')
@@ -456,7 +456,7 @@ with st.expander("⚙️ Configure Genetic Algorithm", expanded=True):
         pop_size = st.number_input(
             "Population Size", 
             value=10, 
-            min_value=2, 
+            min_value=4, 
             max_value=10, 
             disabled=False, 
             help="Number of candidate strategies to test per generation."
@@ -465,19 +465,21 @@ with st.expander("⚙️ Configure Genetic Algorithm", expanded=True):
         num_gens = st.number_input(
             "Generations", 
             value=10, 
-            min_value=1, 
+            min_value=2, 
             max_value=10, 
             disabled=False, 
             help="Number of evolutionary cycles to perform."
         )
     
     
+    elitism_count = max(1, calculate_ga_elitism_count(pop_size, 10))
+    st.caption(f"Elitism: 10% of the population, rounded to the nearest whole candidate, with a minimum of 1. Currently retaining {elitism_count}.")
     st.info("🔒 **Server Limits:** Parameters are capped at 10 to ensure server stability.")
     st.markdown("""
     **💡 How this works:**
-    Generally, higher ***Population*** and ***Generations*** values allow the algorithm to find a faster, more perfect strategy, but they take significantly longer to compute.
+    Higher ***Population*** and ***Generations*** values may find a faster strategy, but they take longer and do not guarantee an optimum.
     * **Higher Population:** Explores a wider variety of tactics.
-    * **More Generations:** Refines the best tactics to perfection.
+    * **More Generations:** Gives the algorithm more opportunities to refine tactics.
     """)
     st.markdown("""\nThese are capped in this demo to maintain stability, as the shared server resources would struggle to handle the heavy computational load).""")
     st.markdown("---")
@@ -537,6 +539,8 @@ if demo_choice != "None":
     }
     
     selected_file = demo_files.get(demo_choice)
+    if selected_file:
+        selected_file = os.path.join("GPX files", selected_file)
     
     if selected_file and os.path.exists(selected_file):
         file_path = selected_file
@@ -707,6 +711,13 @@ if file_path:
                     
                     
                     st.markdown(f"🎯 Smart Pacing: Adjusted target power from {int(rider_ftp)}W (FTP) to {int(smart_target_power)}W using a critical power model for an estimated {int(est_time//60)} minute effort.")
+                    st.caption(
+                        "This target includes a 4% safety margin to provide a buffer below the model’s "
+                        "estimated maximum and reduce the risk of exhausting your available energy "
+                        "before the finish. It’s a general assumption, not a guarantee.\n\n"
+                        "The calculation treats FTP as an estimate of critical power, so the target "
+                        "can be below FTP even for efforts shorter than an hour."
+                    )
                 else:
                     rider_params['rider_target_power_watts'] = rider_ftp
 
@@ -722,8 +733,9 @@ if file_path:
             })
 
             # C. RUN GENETIC ALGORITHM
-            optimizer.GA_POPULATION_SIZE = pop_size
-            optimizer.GA_NUM_GENERATIONS = num_gens
+            sim_params['ga_population_size'] = pop_size
+            sim_params['ga_num_generations'] = num_gens
+            sim_params['ga_elitism_count'] = elitism_count
 
             prog_bar = st.progress(0, text="Initialising Population...")
             
