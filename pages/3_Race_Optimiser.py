@@ -33,7 +33,7 @@ import pydeck as pdk
 import gpx_tool
 import physics_engine
 import optimizer
-from run_app import (PACING_EFFORT_LEGEND, calculate_ga_elitism_count,
+from run_app import (PACING_EFFORT_COLORS, PACING_EFFORT_LEGEND, calculate_ga_elitism_count,
                      create_stem_sticker, pacing_effort_index, run_selected_optimization)
 import analytics
 
@@ -195,7 +195,7 @@ def plot_comparative_analysis(log_baseline: List[Dict], log_optimized: List[Dict
 # --- HELPER FUNCTION: Pacing Guide Plotter ---
 def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_profile, rider_ftp, macro_metrics):
     """
-    Show the course profile with color-coded Easy, Tempo and Hard power blocks.
+    Show the course profile with color-coded Easy, Tempo, Push and Hard power blocks.
     """
     
     if not gpx_track_points or not optimized_power_profile:
@@ -249,8 +249,6 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_pr
     ax1.yaxis.tick_right()
     ax1.yaxis.set_label_position("right")
 
-    colors = ('#3498db', '#f1c40f', '#e74c3c')
-        
     # Fill Blocks
     segment_boundaries = [0]
     for i in range(1, len(gpx_track_points)):
@@ -273,7 +271,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_pr
 
         start_dist = distances_km[start_idx]
         end_dist = distances_km[end_idx]
-        color = colors[pacing_effort_index(watts, rider_ftp)]
+        color = PACING_EFFORT_COLORS[pacing_effort_index(watts, rider_ftp)]
         
         ax2.fill_between([start_dist, end_dist], 0, [watts, watts], color=color, alpha=0.4)
         
@@ -293,9 +291,8 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_pr
     # Legend
     lines_1, labels_1 = ax1.get_legend_handles_labels()
     lines_2, labels_2 = ax2.get_legend_handles_labels()
-    custom_lines = [Line2D([0], [0], color='#3498db', lw=4, alpha=0.6),
-                    Line2D([0], [0], color='#f1c40f', lw=4, alpha=0.6),
-                    Line2D([0], [0], color='#e74c3c', lw=4, alpha=0.6)]
+    custom_lines = [Line2D([0], [0], color=color, lw=4, alpha=0.6)
+                    for color in PACING_EFFORT_COLORS]
     
     ax1.legend(lines_1 + lines_2 + custom_lines, 
                ['Elevation', 'Target Power', ftp_label, *PACING_EFFORT_LEGEND],
@@ -867,7 +864,7 @@ if file_path:
                 st.subheader("📋 Rider Pacing Strategy Guide")
                 st.caption(
                     "Your race-day execution plan. This chart shows the target power "
-                    "and gradient for each segment. Blue, yellow and red indicate "
+                    "and gradient for each segment. Blue, yellow, orange and red indicate "
                     "broad pacing cues, not precise training zones: "
                     + ", ".join(PACING_EFFORT_LEGEND) + "."
                 )
