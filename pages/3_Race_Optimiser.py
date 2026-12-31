@@ -33,7 +33,8 @@ import pydeck as pdk
 import gpx_tool
 import physics_engine
 import optimizer
-from run_app import calculate_ga_elitism_count, create_stem_sticker, run_selected_optimization
+from run_app import (PACING_EFFORT_LEGEND, calculate_ga_elitism_count,
+                     create_stem_sticker, pacing_effort_index, run_selected_optimization)
 import analytics
 
 
@@ -194,8 +195,7 @@ def plot_comparative_analysis(log_baseline: List[Dict], log_optimized: List[Dict
 # --- HELPER FUNCTION: Pacing Guide Plotter ---
 def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_profile, rider_ftp, macro_metrics):
     """
-    Generates the 'Stem Sticker' visualization.
-    Shows the course profile with color-coded power blocks (Blue=Easy, Yellow=Threshold, Red=Attack).
+    Show the course profile with color-coded Easy, Tempo and Hard power blocks.
     """
     
     if not gpx_track_points or not optimized_power_profile:
@@ -249,12 +249,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_pr
     ax1.yaxis.tick_right()
     ax1.yaxis.set_label_position("right")
 
-    # Traffic Light Color Logic
-    def get_zone_color(watts):
-        pct = watts / rider_ftp
-        if pct < 0.75: return '#3498db'
-        elif pct < 1.05: return '#f1c40f'
-        else: return '#e74c3c'
+    colors = ('#3498db', '#f1c40f', '#e74c3c')
         
     # Fill Blocks
     segment_boundaries = [0]
@@ -278,7 +273,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_pr
 
         start_dist = distances_km[start_idx]
         end_dist = distances_km[end_idx]
-        color = get_zone_color(watts)
+        color = colors[pacing_effort_index(watts, rider_ftp)]
         
         ax2.fill_between([start_dist, end_dist], 0, [watts, watts], color=color, alpha=0.4)
         
@@ -303,7 +298,7 @@ def plot_pacing_strategy_guide(course_name, gpx_track_points, optimized_power_pr
                     Line2D([0], [0], color='#e74c3c', lw=4, alpha=0.6)]
     
     ax1.legend(lines_1 + lines_2 + custom_lines, 
-               ['Elevation', 'Target Power', ftp_label, 'Easy (<75%)', 'Sustainable (75-105%)', 'Attack (>105%)'], 
+               ['Elevation', 'Target Power', ftp_label, *PACING_EFFORT_LEGEND],
                loc='upper left', bbox_to_anchor=(1.08, 1), borderaxespad=0.)
 
     plt.tight_layout()
@@ -870,7 +865,12 @@ if file_path:
 
                 # --- 3. PACING STRATEGY GUIDE (CUSTOM FUNCTION) ---
                 st.subheader("📋 Rider Pacing Strategy Guide")
-                st.caption("Your race-day execution plan. This chart details the target power and gradient for each segment. Colours indicate intensity: **Blue** is Easy (Zones 1-2), **Yellow** is Sustainable (Zones 3-4), and **Red** is Attack (Zones 5-6).")
+                st.caption(
+                    "Your race-day execution plan. This chart shows the target power "
+                    "and gradient for each segment. Blue, yellow and red indicate "
+                    "broad pacing cues, not precise training zones: "
+                    + ", ".join(PACING_EFFORT_LEGEND) + "."
+                )
                 
                 fig_guide = plot_pacing_strategy_guide(gpx_result['name'], gpx_result['trackPoints'], macro_profile, rider_ftp, metrics)
                 if fig_guide:
