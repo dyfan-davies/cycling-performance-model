@@ -108,7 +108,7 @@ st.markdown("---")
 # --- COLLABORATIONS SECTION (COLUMNS) ---
 # Using 3 columns to organize the lists of organizations horizontally.
 st.subheader("🤝 Collaborations")
-st.markdown("I’ve been fortunate to work on projects with sporting and health organisations, technology companies, and universities:”)
+st.markdown("I’ve been fortunate to work on projects with sporting and health organisations, technology companies, and universities:")
 
 col1, col2, col3 = st.columns(3)
 
