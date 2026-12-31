@@ -5,11 +5,11 @@ APP ORCHESTRATOR MODULE
 -----------------------
 This is the "Command Center" of the application.
 It coordinates the entire workflow:
-1. Configuration: Loads settings from config.json (Rider, Bike, Weather).
+1. Configuration: Uses the offline settings below (Rider, Bike, Weather).
 2. Integration: Routes data between the GPX Tool, Physics Engine, and Optimizer.
 3. Visualization: Generates performance charts, pacing guides, and comparison reports.
 
-Run this file directly for the config.json-driven offline workflow. Streamlit
+Run this file directly for the offline workflow. Streamlit
 pages also import selected helpers without running main(). The offline workflow
 loads and segments a GPX route, optionally estimates a power target, simulates
 the constant-power baseline and selected optimisers, then prints and plots the
@@ -21,16 +21,223 @@ import gpx_tool
 import physics_engine
 import optimizer
 from datetime import datetime
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 import math
 import os
 import re
 import time
-import json
 import statistics
 import matplotlib.pyplot as plt
 from matplotlib.ticker import MultipleLocator
 from typing import Tuple, List, Dict
+
+# =============================================================================
+# OFFLINE SETTINGS: edit these values before running this script.
+# Use Python True/False (not JSON true/false). These settings do not control
+# Streamlit or the separate experiment runners, which still use config.json.
+# =============================================================================
+OFFLINE_SETTINGS = {
+    "run_settings": {
+        "test_mode": True,
+        # Input: True / False
+        # True uses the smaller test GA population, generations and elitism
+        # below; False uses the normal values. Physics and GPX detail are unchanged.
+        # If the GA is off, test_mode does not switch it on or alter greedy methods.
+
+        "num_comparative_runs": 1,
+        # Repeats the baseline and every enabled optimiser. For example, 3 runs
+        # give an average and best time in the summary; GA results can vary.
+        # More runs take longer and produce more plots. The detailed GA report
+        # and stickers use the fastest completed GA run.
+
+        "auto_downsample": False,
+        # Input: True / False
+        # True reduces GPX files over 3,500 points to 3,500; smaller files are
+        # unchanged. False keeps all points but uses more time and memory and
+        # can retain GPS noise. More points do not guarantee greater accuracy.
+        # Downsampling can change the route shape, gradients and detected corners.
+        # This is independent of test_mode; use the same setting when comparing runs.
+    },
+    "course_settings": {
+        "gpx_filename": str(Path("GPX files") / "Graean_Cymru_UCI.gpx"),
+        # Change the filename after "GPX files" to select another route in that
+        # folder. The folder is relative to the working directory. Alternatively,
+        # replace the whole value with an absolute path in quotes.
+
+        "segmentation_mode": "manual_segmentation",
+        # Input: "automatic" / "manual_segmentation"
+        # "manual_segmentation" uses the manual boundaries entered further down for
+        # this GPX filename, if present; otherwise it segments automatically.
+        # Graean has a manual list below. "automatic" ignores all manual lists.
+
+        "ambient_temperature_celsius": 20.0,
+        # Temperature in degrees Celsius, used when calculating air density.
+
+        "global_wind_speed_kmh": 0,
+        # Wind speed in km/h; 0 means no wind.
+
+        "global_wind_direction_input": "W",
+        # Input: "N" / "NNE" / "NE" / "ENE" / "E" / "ESE" / "SE" / "SSE" /
+        #        "S" / "SSW" / "SW" / "WSW" / "W" / "WNW" / "NW" / "NNW" /
+        #        a numeric direction in degrees (N = 0, E = 90).
+        # This is the direction the wind comes FROM.
+    },
+    "rider_settings": {
+        "rider_ftp_watts": 350.0,
+        # Rider FTP in watts; also used as the target when auto target is off.
+
+        "rider_mass_kg": 72.0,
+        # Rider mass in kg, excluding the bike.
+
+        "rider_height_cm": 178,
+        # Height in cm; CdA is adjusted relative to a 178 cm reference rider.
+
+        "bike_mass_kg": 8.5,
+        # Bike and equipment mass in kg.
+
+        "w_prime_capacity_j": 18000.0,
+        # W' is the modelled energy available above FTP, in joules.
+
+        "cda_input": "Road Bike (Drops)",
+        # Input: "TT Bike (Aero Bars)" (0.23) / "Road Bike (Aero Bars)" (0.26) /
+        #        "Road Bike (Drops)" (0.29) / "Road Bike (Hoods)" (0.32) /
+        #        "Road Bike (Tops)" (0.38) / "Gravel Bike (Drops)" (0.33) /
+        #        "Gravel Bike (Hoods)" (0.36) / "Gravel Bike (Tops)" (0.42) /
+        #        "Mountain Bike (Tops)" (0.45) / a numeric CdA, e.g. 0.29.
+        # Preset values are unadjusted m^2; height adjustment applies to all inputs.
+
+        "mechanical_efficiency_input": "Standard (Clean & Lubed)",
+        # Input: "Optimised (Waxed / Ceramic)" (0.98) /
+        #        "Standard (Clean & Lubed)" (0.96) /
+        #        "Neglected (Dirty / Old)" (0.94) / a numeric fraction, e.g. 0.96.
+        # Fraction of pedal power reaching the wheel:
+        # 0.98 = 98%, 0.96 = 96%, 0.94 = 94%.
+    },
+    "optimization_settings": {
+        "auto_calculate_power_target": True,
+        # Input: True / False
+        # True: simulate a constant-FTP ride to estimate its duration, then set
+        # target watts to 0.96 * (FTP + W' / estimated seconds). For example,
+        # 350 W FTP, 18,000 J W' and 1 hour give 340.8 W. This is a model
+        # assumption, not a validated prediction of sustainable power.
+        # False: use FTP as the target. Baseline and optimisers use the target,
+        # but their actual average powers can differ due to coasting and W' limits.
+
+        "run_genetic_algorithm": True,
+        # Input: True / False
+        # True runs the GA; test_mode selects its small or normal settings.
+        # False disables the GA entirely, including the test GA and its stickers.
+        # The constant-power baseline still runs, plus any enabled greedy methods.
+
+        "ga_population_size": 15,
+        # Normal number of candidate pacing plans per generation. A larger
+        # population explores more plans but takes longer; 15 is the current default.
+
+        "ga_num_generations": 15,
+        # Normal number of rounds of GA search. More rounds take longer and may
+        # improve the result, but neither a better result nor an optimum is guaranteed.
+
+        "ga_elitism_percent": 10,
+        # Percentage of the population copied unchanged to the next generation.
+        # Input: a number from 0 to 100 (10 means 10%, not 0.1).
+        # Counts are rounded to the nearest whole candidate, with halves rounded
+        # up: 10% of 15 = 2, of 50 = 5, and of 100 = 10. A small percentage can
+        # round to zero; 100% retains everyone and prevents breeding.
+
+        "run_greedy_quick": False,
+        # Input: True / False
+        # True also runs the quicker greedy power-swapping optimiser.
+
+        "run_greedy_moderate": False,
+        # Input: True / False
+        # True also runs the moderate greedy optimiser, which uses more attempts.
+
+        "ga_mutation_rate": 0.3,
+        # Chance per segment of a random change: 0 = none, 1 = every segment.
+        # For context, 0.1 is relatively low, 0.3 is this model's default, and
+        # 0.6 is relatively high. Higher rates can disrupt promising plans;
+        # these are illustrations, not validated optimal values.
+
+        "ga_crossover_rate": 0.8,
+        # Chance of combining two parent plans: 0 = copies, 1 = always combine
+        # when there are at least two segments. For context, 0.4 mixes less,
+        # 0.8 (80%) is the model default, and 1.0 mixes whenever possible.
+
+        "ga_mutation_ftp_factor": 0.1,
+        # Maximum random change to a mutated segment, as a fraction of target
+        # power. 0.1 is the default: at a 300 W target, changes are up to
+        # +/-30 W before the optimiser applies its power constraints.
+        # 0.05 makes smaller changes and 0.2 makes larger jumps; neither is
+        # necessarily better than the default.
+
+        "test_ga_population_size": 4,
+        # Test-mode candidate count; 4 is a quick check, not a thorough search.
+
+        "test_ga_num_generations": 2,
+        # Test-mode rounds; 2 is intended for checking that the pipeline runs.
+
+        "test_ga_elitism_percent": 25,
+        # Test-mode elitism percentage: 25% of 4 retains the best 1 candidate.
+    },
+    "simulation_settings": {
+        "tyre_choice": "Top-Tier Race (e.g. Latex/Tubeless)",
+        # Input: "Top-Tier Race (e.g. Latex/Tubeless)" (0.0030) /
+        #        "Mid-Range Performance (e.g. GP5000)" (0.0040) /
+        #        "Training / Endurance (e.g. Gatorskin)" (0.0060) /
+        #        "Gravel / Cyclocross" (0.0070) / "MTB Knobby" (0.0100) /
+        #        a numeric tyre rolling resistance coefficient (Crr).
+        # Ignored when manual_crr_override > 0.
+
+        "surface_choice": "Light Gravel / Hardpack",
+        # Input: "Smooth New Tarmac" (0.0010) /
+        #        "Average Road (e.g. Worn Tarmac)" (0.0025) /
+        #        "Rough Road / Chip Seal" (0.0050) /
+        #        "Light Gravel / Hardpack" (0.0070) /
+        #        "Heavy Gravel / Dirt" (0.0120) / a numeric surface Crr.
+        # Ignored when manual_crr_override > 0.
+
+        "manual_crr_override": 0.0,
+        # A value above zero replaces the tyre-plus-surface Crr. For example,
+        # 0.0070 uses 0.0070 regardless of the choices above. Set to 0.0 to
+        # add the tyre and surface values instead; higher Crr means more resistance.
+
+        "friction_input": "Gravel / Dirt",
+        # Input: "Dry New Tarmac" (0.90) / "Dry Worn Tarmac" (0.80) /
+        #        "Wet Tarmac" (0.60) / "Gravel / Dirt" (0.55) /
+        #        "Ice / Snow" (0.20) / a numeric friction coefficient.
+        # Cornering grip (mu), used when cornering is enabled. Higher values
+        # allow higher corner speeds.
+
+        "enable_cornering_model": True,
+        # Input: True / False
+        # True detects sharp turns from GPX bearings and estimates corner speeds
+        # from turn radius, grip and rider skill; it can make the rider coast or
+        # brake. Currently those checks apply only on descents of at least 1%
+        # when travelling at least 11.1 m/s (about 40 km/h).
+        # False disables these cornering limits. Neither setting guarantees safety.
+
+        "rider_skill_factor": 0.95,
+        # Multiplier on calculated corner speed: 0.95 gives 95% of that speed.
+        # Lower is more cautious; ignored when the cornering model is off.
+
+        "starting_elevation_m": 0.0,
+        # Retained for compatibility, but the offline runner uses the first GPX
+        # elevation instead. Missing GPX elevations cause an error, not a 0 m start.
+    },
+    "manual_segment_boundaries_km": {
+        "Graean_Cymru_UCI.gpx": [
+            0.00, 0.83, 3.70, 5.70, 6.80, 8.60, 11.10, 14.20, 16.10,
+            18.00, 19.20, 21.00, 24.20, 26.80, 29.90, 32.00, 36.00, 38.50,
+            42.10, 46.50, 49.40, 51.10, 53.60, 56.00, 57.70, 58.53, 61.38,
+            63.39, 64.48, 66.33, 68.77, 71.87, 73.79, 75.63, 76.86, 78.65,
+            81.88, 84.45, 87.56, 89.67, 94.09, 97.18, 99.07, 101.67,
+            105.06, 106.77, 109.23, 111.67, 113.11,
+        ],
+    },
+    # Manual boundaries in km, keyed by GPX filename. Add another filename and
+    # list here to use it with "manual_segmentation" selected above.
+}
 
 # _____________________________________________________________________________
 
@@ -878,7 +1085,7 @@ def get_lookup_value(value, lookup_dict, parameter_name):
     """
     
     
-    # CASE 1: The user provided a raw number (e.g. 0.315) in the JSON config.
+    # CASE 1: The user provided a raw number (e.g. 0.315).
     # Just use it directly. This supports "Pro Mode".
     if isinstance(value, (int, float)):
         return float(value)
@@ -1129,6 +1336,7 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
     final_genetic_metrics = None 
     final_genetic_avg_power = None
     final_optimized_time_seconds = None
+    best_genetic_run = None
     final_constant_log = None         
     final_optimized_log = None
     
@@ -1151,8 +1359,6 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
         all_improvements["Greedy M"] = []
         
     if run_genetic:
-        final_genetic_profile = None 
-        final_genetic_gradients = None
         strategy_map["Genetic"] = "genetic_algorithm"
         strategies_to_run.append("Genetic")
         all_times["Genetic"] = []
@@ -1170,20 +1376,19 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
             strategy_map["Constant"], rider_params, sim_params, current_course_data
         )
         # Print the "Time to Beat" immediately so the user has context
-        if constant_ftp_time != float('inf'):
+        baseline_completed = math.isfinite(constant_ftp_time) and constant_ftp_time > 0
+        if baseline_completed:
             c_h, c_m, c_s = physics_engine.format_time_hms(constant_ftp_time)
             time_str = f"{c_h}h {c_m}m {c_s}s" if c_h > 0 else f"{c_m}m {c_s}s"
             print(f"  > Baseline (Constant Power) Time: {time_str}")
             
-        final_constant_log = constant_sim_log
-        
         # Show the Baseline chart
         plot_performance_profile(constant_sim_log, "Baseline: Constant Power")
         
         # Log Stats
         all_times["Constant"].append(constant_ftp_time)
-        all_avg_powers["Constant"].append(constant_avg_power)
-        if constant_ftp_time != float('inf'):
+        all_avg_powers["Constant"].append(constant_avg_power if baseline_completed else 0)
+        if baseline_completed:
             avg_speed = physics_engine.calculate_average_speed_kmh(current_course_data['total_course_distance_m'] / 1000, constant_ftp_time)
             all_avg_speeds["Constant"].append(avg_speed)
         else:
@@ -1201,33 +1406,40 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
                 opt_type, rider_params, sim_params, current_course_data, progress_bar=progress_bar if strategy_name == "Genetic" else None 
             )
 
+            completed = math.isfinite(current_time) and current_time > 0
             all_times[strategy_name].append(current_time)
-            all_avg_powers[strategy_name].append(current_avg_power)
+            all_avg_powers[strategy_name].append(current_avg_power if completed else 0)
             
             # --- SPECIAL HANDLING FOR GENETIC ALGO ---
             if strategy_name == "Genetic":
                  # Show the "Evolved" chart
-                 plot_performance_profile(current_sim_log, "Optimised: Genetic Algorithm")
+                 run_label = f" (Run {run_idx + 1})" if num_runs > 1 else ""
+                 plot_performance_profile(current_sim_log, f"Optimised: Genetic Algorithm{run_label}")
 
                  # Show the "Learning Curve" (Did it get smarter over time?)
                  if gen_history:
-                     plot_convergence_history(gen_history, "Genetic Algorithm Convergence (Diminishing Returns)")
+                     plot_convergence_history(gen_history, f"Genetic Algorithm Convergence{run_label} (Diminishing Returns)")
 
-                 # Save the winner's data for the final report
-                 final_genetic_profile = macro_profile
-                 final_genetic_gradients = gradients
-                 final_genetic_metrics = current_metrics 
-                 final_genetic_avg_power = current_avg_power
-                 final_optimized_log = current_sim_log
-                 final_optimized_time_seconds = current_time
+                 if completed:
+                     if not macro_profile or not gradients or not current_sim_log:
+                         raise ValueError(f"GA run {run_idx + 1} completed without the data needed for its report.")
+                     if final_optimized_time_seconds is None or current_time < final_optimized_time_seconds:
+                         final_genetic_profile = macro_profile
+                         final_genetic_gradients = gradients
+                         final_genetic_metrics = current_metrics
+                         final_genetic_avg_power = current_avg_power
+                         final_constant_log = constant_sim_log if baseline_completed else None
+                         final_optimized_log = current_sim_log
+                         final_optimized_time_seconds = current_time
+                         best_genetic_run = run_idx + 1
             
             # Log Stats & Calculate Improvement
-            if current_time != float('inf'):
+            if completed:
                 avg_speed = physics_engine.calculate_average_speed_kmh(current_course_data['total_course_distance_m'] / 1000, current_time)
                 all_avg_speeds[strategy_name].append(avg_speed)
                 
                 # Compare vs Baseline (Constant Time - Algorithm Time)
-                improvement = constant_ftp_time - current_time
+                improvement = constant_ftp_time - current_time if baseline_completed else float('-inf')
                 all_improvements[strategy_name].append(improvement)
             else:
                 all_avg_speeds[strategy_name].append(0)
@@ -1243,9 +1455,9 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
     
     for strategy_name in strategies_to_run:
         # Filter out crashed runs (float('inf'))
-        times = [t for t in all_times[strategy_name] if t != float('inf')]
-        powers = [p for p in all_avg_powers[strategy_name] if p > 0]
-        speeds = [s for s in all_avg_speeds[strategy_name] if s > 0]
+        times = [t for t in all_times[strategy_name] if math.isfinite(t) and t > 0]
+        powers = [p for p in all_avg_powers[strategy_name] if math.isfinite(p) and p > 0]
+        speeds = [s for s in all_avg_speeds[strategy_name] if math.isfinite(s) and s > 0]
         
         # Calculate Stats
         avg_time = statistics.mean(times) if times else float('inf')
@@ -1273,6 +1485,11 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
     # 5. GENERATE FINAL DETAILED REPORTS (Winning Strategy Only)
     if final_genetic_profile and final_genetic_gradients:
         if final_optimized_time_seconds is not None:
+             print(f"\nBest completed GA run: {best_genetic_run}/{num_runs}, "
+                   f"time {format_elapsed_time(final_optimized_time_seconds)}, "
+                   f"average power {final_genetic_avg_power:.1f} W")
+             if final_constant_log is None:
+                 print("The corresponding baseline did not complete; comparison plots and diagnostics are unavailable.")
              course_data['macro_segment_metrics'] = final_genetic_metrics
              
              # Print the text-based Cue Sheet
@@ -1326,6 +1543,8 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
             if is_finish_only_segment(i, course_data):
                 continue
             print(f"{i+1:<8}| {grad:^16.2f} | {power:^19.1f}")
+    elif run_genetic:
+        print("\nNo completed GA run; no genetic pacing report or stickers were generated.")
     
     # 6. GENERATE COMPARISON CHART
     # The "Red Line vs Blue Line" graph
@@ -1357,12 +1576,23 @@ def run_comparative_test(num_runs: int, rider_params: Dict, sim_params: Dict, co
 
 # --- ### --- 5. APPLICATION ENTRY POINT --- ### ---
 
+def calculate_ga_elitism_count(population, elitism_percent):
+    """Round an elitism percentage to a whole candidate, with halves rounded up."""
+    if type(population) is not int or population < 1:
+        raise ValueError("GA population must be a positive integer.")
+    if (isinstance(elitism_percent, bool) or not isinstance(elitism_percent, (int, float))
+            or not 0 <= elitism_percent <= 100 or not math.isfinite(elitism_percent)):
+        raise ValueError("GA elitism percentage must be a number between 0 and 100.")
+    return int((Decimal(str(elitism_percent)) * population / 100).quantize(
+        Decimal("1"), rounding=ROUND_HALF_UP))
+
+
 def resolve_offline_run_settings(config):
     """Resolve and validate offline run settings without changing the config."""
     run = config.get('run_settings', {})
     opt = config['optimization_settings']
     if not isinstance(run, dict):
-        raise ValueError("run_settings must be a JSON object.")
+        raise ValueError("run_settings must be a dictionary.")
     for key in ('run_genetic_algorithm', 'run_greedy_quick', 'run_greedy_moderate',
                 'auto_calculate_power_target'):
         if not isinstance(opt.get(key, False), bool):
@@ -1378,14 +1608,12 @@ def resolve_offline_run_settings(config):
 
     population = opt.get('test_ga_population_size', 4) if test_mode else opt['ga_population_size']
     generations = opt.get('test_ga_num_generations', 2) if test_mode else opt['ga_num_generations']
-    elitism = opt.get('test_ga_elitism_count', 2) if test_mode else opt.get('ga_elitism_count', 2)
+    elitism_percent = opt.get('test_ga_elitism_percent', 25) if test_mode else opt.get('ga_elitism_percent', 10)
+    elitism = None
     if opt['run_genetic_algorithm']:
-        if type(population) is not int or population < 1:
-            raise ValueError("GA population must be a positive integer.")
+        elitism = calculate_ga_elitism_count(population, elitism_percent)
         if type(generations) is not int or generations < 1:
             raise ValueError("GA generations must be a positive integer.")
-        if type(elitism) is not int or not 0 <= elitism <= population:
-            raise ValueError("GA elitism must be an integer between zero and the population.")
         if elitism < population and population < 4:
             raise ValueError("GA population must be at least 4 when breeding new candidates.")
 
@@ -1395,6 +1623,7 @@ def resolve_offline_run_settings(config):
         'num_comparative_runs': num_runs,
         'ga_population_size': population,
         'ga_num_generations': generations,
+        'ga_elitism_percent': elitism_percent,
         'ga_elitism_count': elitism,
     }
 
@@ -1402,10 +1631,10 @@ def resolve_offline_run_settings(config):
 def resolve_offline_segmentation(config, gpx_filename):
     """Select manual boundaries only for the matching GPX filename."""
     mode = config['course_settings'].get('segmentation_mode', 'automatic')
-    if mode not in ('automatic', 'route_specific'):
-        raise ValueError("course_settings.segmentation_mode must be 'automatic' or 'route_specific'.")
+    if mode not in ('automatic', 'manual_segmentation', 'route_specific'):
+        raise ValueError("course_settings.segmentation_mode must be 'automatic' or 'manual_segmentation'.")
     if mode == 'automatic':
-        return None, "Automatic (selected in config)"
+        return None, "Automatic (selected in offline settings)"
 
     routes = config.get('manual_segment_boundaries_km', {})
     if not isinstance(routes, dict):
@@ -1426,7 +1655,7 @@ def resolve_offline_segmentation(config, gpx_filename):
 
 
 def main():
-    """Run the offline comparison using config.json and the configured GPX."""
+    """Run the offline comparison using OFFLINE_SETTINGS and the configured GPX."""
     print("Script execution started...")
     start_time_script = time.time()
     # Historical alternative Graean boundary sets, kept for reference:
@@ -1435,14 +1664,9 @@ def main():
     #[0.0, 3.7, 6.8, 11.1, 16.1, 21.0, 24.2, 26.8, 29.9, 36.0, 42.1, 46.5, 51.1, 53.6, 57.7, 61.4, 64.5, 68.8, 73.8, 78.7, 81.9, 84.4, 87.6, 93.6, 97.8, 102.2, 106.8, 109.2, 113.1]
     
     # 1. LOAD CONFIGURATION
-    # Read the 'config.json' file which acts as the control panel for the app.
-    print("\n--- Loading Configuration ---")
-    try:
-        with open('config.json', 'r') as f:
-            config = json.load(f)
-    except FileNotFoundError:
-        print("Error: 'config.json' not found.")
-        return
+    # Streamlit and the separate experiment runners do not use these settings.
+    print("\n--- Loading Offline Settings from run_app.py ---")
+    config = OFFLINE_SETTINGS
     run_settings = resolve_offline_run_settings(config)
     
     
@@ -1581,7 +1805,8 @@ def main():
     if RUN_GENETIC_ALGORITHM:
         print(f"GA: population {sim_params['ga_population_size']}, "
               f"generations {sim_params['ga_num_generations']}, "
-              f"elitism {sim_params['ga_elitism_count']}")
+              f"elitism {sim_params['ga_elitism_count']} "
+              f"({run_settings['ga_elitism_percent']:g}%)")
         print(f"  Mutation rate: {sim_params['ga_mutation_rate']:.0%}; "
               f"crossover rate: {sim_params['ga_crossover_rate']:.0%}; "
               f"mutation step: {sim_params['ga_mutation_ftp_factor']:.0%} of target power")
@@ -1691,7 +1916,7 @@ def main():
             rider_params['rider_target_power_watts'] = base_rider_ftp_watts
     else:
         print("\n--- [SWITCH OFF] Using Manual Power Target ---")
-        print(f"  > Using fixed FTP/Target from JSON: {base_rider_ftp_watts:.1f} W")
+        print(f"  > Using fixed FTP/Target from offline settings: {base_rider_ftp_watts:.1f} W")
         rider_params['rider_target_power_watts'] = base_rider_ftp_watts
 
     print("-------------------------------------------------")
