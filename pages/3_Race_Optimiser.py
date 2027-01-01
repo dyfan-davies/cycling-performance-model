@@ -21,6 +21,7 @@ estimates and should be checked against the actual average powers.
 
 import streamlit as st
 import io
+import math
 import sys
 import os
 import matplotlib.pyplot as plt
@@ -34,7 +35,8 @@ import gpx_tool
 import physics_engine
 import optimizer
 from run_app import (PACING_EFFORT_COLORS, PACING_EFFORT_LEGEND, calculate_ga_elitism_count,
-                     create_stem_sticker, pacing_effort_index, run_selected_optimization)
+                     create_stem_sticker, format_elapsed_time, pacing_effort_index,
+                     run_selected_optimization)
 import analytics
 
 
@@ -753,6 +755,9 @@ if file_path:
                     baseline_profile, None, False, rider_ftp=rider_ftp,
                     rider_w_prime=w_prime_j
                 )
+                if not math.isfinite(base_time) or base_time <= 0 or not math.isfinite(base_avg):
+                    st.error("The constant-power baseline did not produce a valid result; comparison is unavailable.")
+                    st.stop()
                 
                 # Formatting
                 def fmt_time(s): return "{:d}h {:02d}m {:02d}s".format(*physics_engine.format_time_hms(s))
@@ -762,24 +767,35 @@ if file_path:
                 time_base_str = fmt_time(base_time)
                 speed_opt = (gpx_result['totalDistanceKm'] * 1000 / final_time) * 3.6
                 speed_base = (gpx_result['totalDistanceKm'] * 1000 / base_time) * 3.6
-                time_diff = base_time - final_time
-                diff_str = f"-{int(time_diff // 60)}m {int(time_diff % 60)}s" if time_diff > 0 else "+0s"
-                speed_gain = f"+{speed_opt - speed_base:.1f} km/h"
+                time_diff = final_time - base_time
+                time_sign = "+" if time_diff > 0 else "-" if time_diff < 0 else ""
+                diff_str = time_sign + format_elapsed_time(abs(time_diff))
+                speed_diff = round(speed_opt - speed_base, 1)
+                power_diff = round(avg_pwr - base_avg, 1)
+                speed_diff = 0.0 if speed_diff == 0 else speed_diff
+                power_diff = 0.0 if power_diff == 0 else power_diff
 
                 # 1. COMPARISON TABLE
                 st.subheader("📊 Simulation Results Comparison")
                 comparison_data = {
                     "Finish Time": [time_base_str, time_opt_str, diff_str],
-                    "Average Speed": [f"{speed_base:.1f} km/h", f"{speed_opt:.1f} km/h", speed_gain],
-                    "Average Power": [f"{baseline_watts:.0f} W", f"{avg_pwr:.0f} W", "0 W"]
+                    "Average Speed": [f"{speed_base:.1f} km/h", f"{speed_opt:.1f} km/h", f"{speed_diff:+.1f} km/h"],
+                    "Average Power": [f"{base_avg:.1f} W", f"{avg_pwr:.1f} W", f"{power_diff:+.1f} W"]
                 }
                 st.table(pd.DataFrame(comparison_data, index=["Constant Power (Baseline)", "Optimised Strategy", "Difference"]))
-                
-                
-                if time_diff > 0: 
-                    # Calculate percentage improvement
-                    percent_improvement = (time_diff / base_time) * 100
-                    st.success(f"⚡ **Optimisation Gain:** {diff_str} faster (**{percent_improvement:.1f}%**) than riding at constant power.")
+                st.caption(
+                    f"Difference = optimised minus baseline. The baseline was requested at {baseline_watts:.1f} W; "
+                    "coasting and power reductions can make its actual average different. "
+                    "The rides are not necessarily matched for actual average power."
+                )
+                if power_diff != 0:
+                    st.warning("The actual average powers differ, so the time difference is not a matched-power comparison.")
+
+                if time_diff != 0:
+                    direction = "faster" if time_diff < 0 else "slower"
+                    st.info(f"Estimated time comparison: {format_elapsed_time(abs(time_diff))} {direction} than the baseline.")
+                else:
+                    st.info("Estimated time comparison: both rides have the same finish time.")
                 
                 # 2. NUTRITION PLANNER
                 st.markdown("---")
